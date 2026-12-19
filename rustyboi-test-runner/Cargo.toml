@@ -22,8 +22,8 @@ synth-audit = ["rustyboi-core/synth-audit"]
 
 [dependencies]
 clap = { workspace = true }
-flate2 = "=1.1.9"
-image-webp = "=0.2.4"
+flate2 = "=1.1.11"
+image-webp = "=0.2.5"
 rayon = "=1.12.0"
 rustyboi-core = { workspace = true }
 rustyboi-replay = { workspace = true, features = ["default"] }
