@@ -1866,7 +1866,7 @@ impl Cartridge {
         // First, try to find a file with a ROM extension
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
-            let name = file.name().to_lowercase();
+            let name = file.name()?.to_lowercase();
 
             if rom_extensions.iter().any(|ext| name.ends_with(ext)) {
                 let mut rom_data = Vec::with_capacity(file.size() as usize);

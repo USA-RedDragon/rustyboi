@@ -50,7 +50,8 @@ fn extract_from_zip(bytes: &[u8]) -> Option<Vec<u8>> {
         if f.is_dir() {
             continue;
         }
-        if EXTS.iter().any(|e| f.name().to_lowercase().ends_with(e)) {
+        let name = f.name().ok()?.to_lowercase();
+        if EXTS.iter().any(|e| name.ends_with(e)) {
             pick = Some(i);
             break;
         }
