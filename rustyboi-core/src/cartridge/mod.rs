@@ -5337,6 +5337,31 @@ mod tests {
     }
 
     #[test]
+    fn mbc6_mask_rom_pages_follow_the_selected_window() {
+        let mut rom = make_sized_rom(MBC6, 0x01, 0x1_0000);
+        for (page, bytes) in rom.chunks_exact_mut(0x2000).enumerate() {
+            bytes[0x123] = page as u8;
+        }
+        let mut cart = Cartridge::from_bytes(&rom).unwrap();
+        assert_eq!(cart.mbc6_rom_page(0x4123), Some(2));
+        assert_eq!(cart.mbc6_rom_page(0x6123), Some(3));
+        cart.write(0x2000, 5);
+        cart.write(0x3000, 12);
+        assert_eq!(cart.mbc6_rom_page(0x4123), Some(5));
+        assert_eq!(cart.mbc6_rom_page(0x6123), Some(4));
+        assert_eq!((cart.read(0x4123), cart.read(0x6123)), (5, 4));
+        cart.write(0x2800, 8);
+        assert_eq!(cart.mbc6_rom_page(0x4123), None);
+        assert_eq!(cart.mbc6_rom_page(0x6123), Some(4));
+        assert_eq!(cart.mbc6_rom_page(0x3fff), None);
+        assert_eq!(cart.mbc6_rom_page(0x8000), None);
+        cart.write(0x2800, 0);
+        assert_eq!(cart.mbc6_rom_page(0x4123), Some(5));
+        let plain = Cartridge::from_bytes(&make_rom(0, 0)).unwrap();
+        assert_eq!(plain.mbc6_rom_page(0x4000), None);
+    }
+
+    #[test]
     fn oversized_undocumented_type_infers_mbc1() {
         // Mofa Qiu - Magic Ball: 64KB, $0147 = $30, because its 23-character
         // title overran the 16-byte title field ($30 is the '0' of "930920").

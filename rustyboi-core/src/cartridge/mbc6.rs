@@ -139,19 +139,32 @@ impl Default for Mbc6State {
 // --- the cartridge-side access paths ----------------------------------------
 
 impl Cartridge {
+    /// The 8 KiB mask-ROM page mapped at an MBC6 switchable-window address.
+    /// Returns `None` for flash, addresses outside the split window, or other mappers.
+    pub fn mbc6_rom_page(&self, addr: u16) -> Option<usize> {
+        let Mapper::Mbc6(m) = &self.mapper else { return None };
+        if !(0x4000..0x8000).contains(&addr) || m.state.from_flash[half(addr)] {
+            return None;
+        }
+        Some(self.mbc6_mask_page(&m.state, half(addr)))
+    }
+
+    fn mbc6_mask_page(&self, st: &Mbc6State, window: usize) -> usize {
+        usize::from(st.rom_bank[window]) % (self.rom_data.len() / ROM_PAGE).max(1)
+    }
+
     /// $4000-$7FFF read: the half's own bank, from the mask ROM or the flash.
     pub(super) fn mbc6_rom_read(&self, st: &Mbc6State, addr: u16) -> u8 {
-        let half = half(addr);
-        let offset = (st.rom_bank[half] as usize * ROM_PAGE) + (addr as usize & (ROM_PAGE - 1));
-        if st.from_flash[half] {
+        let window = half(addr);
+        let within_page = usize::from(addr) & (ROM_PAGE - 1);
+        if st.from_flash[window] {
             if !st.flash_enabled {
                 return 0xFF;
             }
+            let offset = usize::from(st.rom_bank[window]) * ROM_PAGE + within_page;
             return st.flash.read(offset % FLASH_SIZE, addr);
         }
-        // Out-of-range banks wrap into the image, like every other board here.
-        let pages = (self.rom_data.len() / ROM_PAGE).max(1);
-        self.rom_data.get(offset % (pages * ROM_PAGE)).copied().unwrap_or(0xFF)
+        self.rom_byte(self.mbc6_mask_page(st, window) * ROM_PAGE + within_page)
     }
 
     /// $0000-$7FFF write: the register file below $4000, flash commands above.
