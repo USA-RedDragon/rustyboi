@@ -5339,7 +5339,7 @@ mod tests {
     #[test]
     fn mbc6_mask_rom_pages_follow_the_selected_window() {
         let mut rom = make_sized_rom(MBC6, 0x01, 0x1_0000);
-        for (page, bytes) in rom.chunks_exact_mut(0x2000).enumerate() {
+        for (page, bytes) in rom.as_chunks_mut::<0x2000>().0.iter_mut().enumerate() {
             bytes[0x123] = page as u8;
         }
         let mut cart = Cartridge::from_bytes(&rom).unwrap();
