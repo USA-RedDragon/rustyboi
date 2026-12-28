@@ -105,9 +105,8 @@ pub(super) const POCKET_CAMERA: u8 = 0xFC;
 pub(super) const TAMA5: u8 = 0xFD;
 
 /// Whether `$0147` holds a value the Pan Docs cartridge-type table defines,
-/// implemented or not (MMM01 $0B-$0D is listed here even though rustyboi has no
-/// board for it — the byte still names a real board, so it is not evidence of a
-/// garbage header).
+/// implemented or not. A documented type with an invalid board-specific
+/// header is not evidence of an undocumented mapper.
 ///
 /// Anything outside this set is not a cartridge type at all: the header was
 /// never finalized, or game data/title text overran the field (the usual case

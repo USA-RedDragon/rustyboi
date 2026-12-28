@@ -15,6 +15,7 @@ use super::huc3::HuC3State;
 use super::mbc5::Mbc5State;
 use super::mbc6::Mbc6State;
 use super::mbc7::Mbc7State;
+use super::mmm01::Mmm01;
 use super::tama5::Tama5State;
 use super::unlicensed::{M161State, NtState, RocketState, SachenState};
 use super::UnlMapper;
@@ -140,6 +141,7 @@ pub(super) enum Mapper {
     // APPEND-ONLY below this line: the variant index is the bincode savestate
     // discriminant, so inserting anywhere above re-numbers every board.
     Mbc6(Mbc6),
+    Mmm01(Mmm01),
 }
 
 impl Banking for Mapper {
@@ -385,6 +387,7 @@ impl Mapper {
             Mapper::Hitek(m) => f(m),
             Mapper::Tama5(m) => f(m),
             Mapper::Mbc6(m) => f(m),
+            Mapper::Mmm01(m) => f(m),
         }
     }
 }

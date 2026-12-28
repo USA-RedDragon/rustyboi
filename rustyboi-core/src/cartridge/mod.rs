@@ -21,6 +21,8 @@ use zip::ZipArchive;
 
 mod header;
 mod mapper;
+mod mmm01;
+use mmm01::{MMM01, MMM01_RAM_BATTERY};
 mod rom_mapping;
 pub use rom_mapping::RomMapping;
 pub use self::header::{find_logo_in_boot_rom, CgbSupport, Destination};
@@ -1309,6 +1311,7 @@ pub(crate) enum CartridgeType {
     /// MBC6 ($20): split 8 KiB ROM / 4 KiB RAM windows plus an on-cart flash
     /// chip (implies RAM+BATTERY). Only "Net de Get - Minigame @ 100" uses it.
     MBC6,
+    MMM01 { battery: bool },
     MBC7,
     HuC1,
     HuC3,
@@ -1480,6 +1483,7 @@ pub struct Cartridge {
 /// `power_on`, the single construction site for a fresh cart.
 struct RomIdentity {
     rom_data: Arc<[u8]>,
+    mmm01: Option<mmm01::Layout>,
     cartridge_type: u8,
     rom_banks: usize,
     ram_banks: usize,
@@ -1663,27 +1667,35 @@ impl Cartridge {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "ROM too small"));
         }
 
-        // Re-expand trimmed MBC1 multicart dumps before any derived fields.
-        let data = Self::reconstruct_trimmed_mbc1m(&data).unwrap_or(data);
-
-        // Read cartridge header information
-        let cartridge_type = data[CARTRIDGE_TYPE_OFFSET];
-        let rom_size_code = data[ROM_SIZE_OFFSET];
-        let ram_size_code = data[RAM_SIZE_OFFSET];
+        let mmm01 = mmm01::Layout::detect(&data);
+        let data = if mmm01.is_some() {
+            data
+        } else {
+            Self::reconstruct_trimmed_mbc1m(&data).unwrap_or(data)
+        };
+        let header = &data[mmm01.map_or(0, |layout| layout.header_base(data.len()))..];
+        let cartridge_type = header[CARTRIDGE_TYPE_OFFSET];
+        let rom_size_code = header[ROM_SIZE_OFFSET];
+        let ram_size_code = header[RAM_SIZE_OFFSET];
 
         // Calculate number of ROM banks (header size, widened to the real file).
         let rom_banks = Self::compute_rom_banks(rom_size_code, data.len())?;
+        let rom_banks = if mmm01.is_some() { data.len() / 0x4000 } else { rom_banks };
 
         // Calculate number of RAM banks
         let ram_banks = Self::compute_ram_banks(ram_size_code, cartridge_type);
 
         // Detect unlicensed mapper families (header-spoofing boards) from ROM
         // content. Must run on the raw file image, before padding.
-        let unl_mapper = Self::detect_unl_mapper(&data);
+        let unl_mapper = if mmm01.is_some() {
+            UnlMapper::None
+        } else {
+            Self::detect_unl_mapper(&data)
+        };
 
         // Detect CGB support (Sachen carts read the flag through the header
         // scramble, so the mapper must be known first).
-        let cgb_support = Self::detect_cgb_support(&data, &unl_mapper);
+        let cgb_support = Self::detect_cgb_support(header, &unl_mapper);
 
         // Detect MBC1 multicart wiring from the per-segment logo layout.
         let mbc1_multicart = Self::detect_mbc1_multicart(cartridge_type, &data);
@@ -1740,6 +1752,7 @@ impl Cartridge {
 
         let identity = RomIdentity {
             rom_data,
+            mmm01,
             cartridge_type,
             rom_banks,
             ram_banks,
@@ -1761,6 +1774,7 @@ impl Cartridge {
     fn power_on(identity: RomIdentity, ram_data: Vec<u8>) -> Self {
         let RomIdentity {
             rom_data,
+            mmm01,
             cartridge_type,
             rom_banks,
             ram_banks,
@@ -1822,7 +1836,10 @@ impl Cartridge {
             ram_banks,
             rom_path: None,
             save_file: None,
-            mapper: Mapper::from_header(&unl_mapper, cartridge_type, mbc1_multicart, rom_banks, ram_banks),
+            mapper: match mmm01 {
+                Some(layout) => Mapper::Mmm01(mmm01::Mmm01::new(layout)),
+                None => Mapper::from_header(&unl_mapper, cartridge_type, mbc1_multicart, rom_banks, ram_banks),
+            },
             mbc1_multicart,
             sram_cs_lazy: false,
             mbc2_ram: vec![0xFF; MBC2_RAM_SIZE],
@@ -2118,6 +2135,9 @@ impl Cartridge {
             MBC5_RUMBLE_RAM => CartridgeType::MBC5 { ram: true, battery: false, rumble: true },
             MBC5_RUMBLE_RAM_BATTERY => CartridgeType::MBC5 { ram: true, battery: true, rumble: true },
             MBC6 => CartridgeType::MBC6,
+            kind @ MMM01..=MMM01_RAM_BATTERY if matches!(self.mapper, Mapper::Mmm01(_)) => {
+                CartridgeType::MMM01 { battery: kind == MMM01_RAM_BATTERY }
+            }
             MBC7_SENSOR_RUMBLE_RAM_BATTERY => CartridgeType::MBC7,
             HUC1_RAM_BATTERY => CartridgeType::HuC1,
             HUC3 => CartridgeType::HuC3,
@@ -2168,6 +2188,7 @@ impl Cartridge {
             Mapper::Mbc3(m) => m.ram_enabled,
             Mapper::Mbc5(m) => m.ram_enabled,
             Mapper::Mbc6(m) => m.state.ram_enabled,
+            Mapper::Mmm01(m) => m.ram_enabled,
             Mapper::Mbc7(m) => m.ram_enabled,
             Mapper::Camera(m) => m.ram_enabled,
             Mapper::NtOld(m) => m.ram_enabled,
@@ -2438,7 +2459,7 @@ impl Cartridge {
             CartridgeType::MBC1 { battery, .. } => battery,
             CartridgeType::MBC2 { battery } => battery,
             CartridgeType::MBC3 { battery, .. } => battery,
-            CartridgeType::MBC5 { battery, .. } => battery,
+            CartridgeType::MBC5 { battery, .. } | CartridgeType::MMM01 { battery } => battery,
             // MBC7's EEPROM is inherently non-volatile; HuC-3 ($FE) implies
             // RAM+BATTERY+RTC, HuC-1 ($FF) implies RAM+BATTERY, and POCKET
             // CAMERA ($FC) implies RAM+BATTERY (the photo album).
@@ -2530,6 +2551,8 @@ impl Cartridge {
                 _ => "MBC5",
             },
             MBC6 => "MBC6+RAM+Battery+Flash",
+            MMM01 { battery: true } => "MMM01+RAM+Battery",
+            MMM01 { battery: false } => "MMM01",
             MBC7 => "MBC7+Sensor+Rumble+RAM+Battery",
             HuC1 => "HuC1+RAM+Battery",
             HuC3 => "HuC3+RTC+RAM+Battery",
@@ -2856,7 +2879,11 @@ impl Cartridge {
     pub fn reset(&mut self) {
         let fresh = Self::power_on(
             RomIdentity {
-                rom_data: self.rom_data.clone(), // Arc: refcount bump, no copy
+                rom_data: self.rom_data.clone(),
+                mmm01: match &self.mapper {
+                    Mapper::Mmm01(mapper) => Some(mapper.layout),
+                    _ => None,
+                },
                 cartridge_type: self.cartridge_type,
                 rom_banks: self.rom_banks,
                 ram_banks: self.ram_banks,
@@ -3167,6 +3194,9 @@ impl memory::Addressable for Cartridge {
                             0xFF
                         }
                     }
+                    Mapper::Mmm01(m) if m.ram_enabled => self
+                        .banked_ram_offset(addr)
+                        .map_or(0xFF, |offset| self.ram_data[offset]),
                     Mapper::Mbc5(m) if m.has_ram => {
                         if m.ram_enabled
                             && let Some(offset) = self.banked_ram_offset(addr)
@@ -3376,6 +3406,12 @@ impl memory::Addressable for Cartridge {
         // Any write can change bank-register state; drop the ROM-base cache
         // unconditionally (recomputing once per write is trivial next read).
         self.rom_bank_cache.set(None);
+        if addr < 0x8000
+            && let Mapper::Mmm01(m) = &mut self.mapper
+        {
+            m.write(addr, value);
+            return;
+        }
         match addr {
             // MBC2 register block (0x0000-0x3FFF). MBC2 has a SINGLE register
             // region here, selected by address bit 8: bit8==0 => RAMG (RAM
@@ -3772,6 +3808,7 @@ impl memory::Addressable for Cartridge {
                     Mapper::Mbc3(m) if m.has_ram => Ext::Mbc3Ram(m.ram_enabled, m.ram_bank),
                     Mapper::Mbc3(m) => Ext::Mbc3Rtc(m.ram_enabled && m.timer, m.ram_bank),
                     Mapper::Mbc5(m) => Ext::Banked(m.has_ram && m.ram_enabled),
+                    Mapper::Mmm01(m) => Ext::Banked(m.ram_enabled),
                     Mapper::Vf001(m) => Ext::Banked(m.ram_enabled),
                     Mapper::LiCheng(m) => Ext::Banked(m.ram_enabled),
                     Mapper::Bbd(m) => Ext::Banked(m.ram_enabled),
@@ -5381,16 +5418,10 @@ mod tests {
         let cart = Cartridge::from_bytes(&make_rom(0x30, 0x00)).unwrap();
         assert!(matches!(cart.get_cartridge_type(), CartridgeType::NoMBC { .. }));
 
-        // Documented-but-unimplemented types are NOT inferred, however large:
-        // $0B names a real board (MMM01), so it is evidence about the cart
-        // rather than evidence the header is garbage.
         let mut rom = make_sized_rom(0x0B, 0x00, 0x10000);
         rom[0x104..0x134].copy_from_slice(&LICENSED_LOGO);
         let cart = Cartridge::from_bytes(&rom).unwrap();
-        assert!(
-            matches!(cart.get_cartridge_type(), CartridgeType::NoMBC { .. }),
-            "MMM01 ($0B) must not be inferred"
-        );
+        assert!(matches!(cart.get_cartridge_type(), CartridgeType::NoMBC { .. }));
 
         // MBC6 ($20) and TAMA5 ($FD) are documented AND implemented, so they
         // decode to their own boards -- the inference must not divert them to
