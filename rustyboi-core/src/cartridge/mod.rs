@@ -5423,6 +5423,137 @@ mod tests {
         assert_eq!(plain.mbc6_rom_page(0x4000), None);
     }
 
+    fn mbc6_battery_cart() -> Cartridge {
+        let mut rom = make_sized_rom(MBC6, 0x01, 0x1_0000);
+        rom[RAM_SIZE_OFFSET] = 0x03;
+        let mut cart = Cartridge::from_bytes(&rom).unwrap();
+        for (addr, value) in [
+            (0x0C00, 1),
+            (0x1000, 1),
+            (0x2800, 8),
+            (0x3800, 8),
+            (0x3000, 1),
+        ] {
+            cart.write(addr, value);
+        }
+        cart
+    }
+
+    fn mbc6_battery_command(cart: &mut Cartridge, command: u8) {
+        cart.write(0x2000, 2);
+        cart.write(0x5555, 0xAA);
+        cart.write(0x6AAA, 0x55);
+        cart.write(0x5555, command);
+    }
+
+    #[test]
+    fn mbc6_battery_flash_round_trip() {
+        const MAIN: usize = 0x10_0000;
+        const HIDDEN: usize = 0x100;
+        let mut cart = mbc6_battery_cart();
+        let mut bytes = vec![0; MAIN + HIDDEN + 1];
+        assert_eq!(cart.save_flash_size(), bytes.len());
+        cart.export_save_flash(&mut bytes).unwrap();
+        assert!(bytes[..MAIN + HIDDEN].iter().all(|&v| v == 0xFF));
+        assert_eq!(bytes[MAIN + HIDDEN], 0);
+        assert!(!cart.take_save_flash_dirty());
+
+        mbc6_battery_command(&mut cart, 0xA0);
+        cart.write(0x2000, 16);
+        cart.write(0x4037, 0x6C);
+        assert!(!cart.take_save_flash_dirty());
+        cart.write(0x4037, 0);
+        assert!(cart.take_save_flash_dirty());
+        assert!(!cart.take_save_flash_dirty());
+        cart.write(0x4037, 0xF0);
+        mbc6_battery_command(&mut cart, 0xA0);
+        cart.write(0x2000, 16);
+        cart.write(0x4037, 0x6C);
+        cart.write(0x4037, 0);
+        assert!(!cart.take_save_flash_dirty());
+        cart.write(0x4037, 0xF0);
+
+        mbc6_battery_command(&mut cart, 0x60);
+        mbc6_battery_command(&mut cart, 0xE0);
+        cart.write(0x4037, 0x92);
+        cart.write(0x4037, 0);
+        assert!(cart.take_save_flash_dirty());
+        cart.write(0x4037, 0xF0);
+        mbc6_battery_command(&mut cart, 0x60);
+        mbc6_battery_command(&mut cart, 0x20);
+        assert!(cart.take_save_flash_dirty());
+        assert_eq!(cart.read(0x4037), 0x82);
+        cart.export_save_flash(&mut bytes).unwrap();
+        assert_eq!(
+            (bytes[0x20_037], bytes[MAIN + 0x37], bytes[MAIN + HIDDEN]),
+            (0x6C, 0x92, 1)
+        );
+
+        let mut fresh = mbc6_battery_cart();
+        let ram = vec![0xA5; fresh.save_ram().len()];
+        assert_eq!(fresh.import_save_ram(&ram).unwrap(), ram.len());
+        fresh.import_save_flash(&bytes).unwrap();
+        assert!(!fresh.take_save_flash_dirty());
+        assert_eq!(fresh.save_ram(), ram);
+        fresh.write(0x2000, 16);
+        assert_eq!(fresh.read(0x4037), 0x6C);
+        mbc6_battery_command(&mut fresh, 0x77);
+        mbc6_battery_command(&mut fresh, 0x77);
+        assert_eq!(fresh.read(0x4037), 0x92);
+        fresh.write(0x4037, 0xF0);
+        mbc6_battery_command(&mut fresh, 0xA0);
+        fresh.write(0x2000, 0);
+        fresh.write(0x4037, 0x0F);
+        fresh.write(0x4037, 0);
+        assert!(!fresh.take_save_flash_dirty());
+        assert_eq!(fresh.read(0x4037), 0x82);
+        fresh.write(0x4037, 0xF0);
+        assert_eq!(fresh.read(0x4037), 0xFF);
+
+        let mut invalid = bytes.clone();
+        invalid[0x20_037] = 0;
+        invalid[MAIN + HIDDEN] = 2;
+        assert!(fresh.import_save_flash(&invalid).is_err());
+        assert!(fresh.import_save_flash(&invalid[..MAIN + HIDDEN]).is_err());
+        fresh.export_save_flash(&mut invalid).unwrap();
+        assert!(invalid == bytes);
+        assert!(!fresh.take_save_flash_dirty());
+
+        mbc6_battery_command(&mut fresh, 0x80);
+        mbc6_battery_command(&mut fresh, 0x10);
+        assert!(fresh.take_save_flash_dirty());
+        mbc6_battery_command(&mut fresh, 0x80);
+        mbc6_battery_command(&mut fresh, 0x10);
+        assert!(!fresh.take_save_flash_dirty());
+        mbc6_battery_command(&mut fresh, 0x60);
+        mbc6_battery_command(&mut fresh, 0x20);
+        assert!(!fresh.take_save_flash_dirty());
+        fresh.write(0x1000, 0);
+        mbc6_battery_command(&mut fresh, 0x60);
+        mbc6_battery_command(&mut fresh, 0x40);
+        assert!(!fresh.take_save_flash_dirty());
+        assert_eq!(fresh.read(0x4037), 0x82);
+        fresh.write(0x1000, 1);
+        mbc6_battery_command(&mut fresh, 0x60);
+        mbc6_battery_command(&mut fresh, 0x40);
+        assert!(fresh.take_save_flash_dirty());
+        assert_eq!(fresh.read(0x4037), 0x80);
+        mbc6_battery_command(&mut fresh, 0x60);
+        mbc6_battery_command(&mut fresh, 0x04);
+        assert!(fresh.take_save_flash_dirty());
+        mbc6_battery_command(&mut fresh, 0x60);
+        mbc6_battery_command(&mut fresh, 0x04);
+        assert!(!fresh.take_save_flash_dirty());
+    }
+
+    #[test]
+    fn mbc6_battery_flash_rejects_non_flash_cartridges() {
+        let mut cart = Cartridge::from_bytes(&make_rom(0, 0)).unwrap();
+        assert_eq!(cart.save_flash_size(), 0);
+        assert!(cart.import_save_flash(&[]).is_err());
+        assert!(!cart.take_save_flash_dirty());
+    }
+
     #[test]
     fn oversized_undocumented_type_infers_mbc1() {
         // Mofa Qiu - Magic Ball: 64KB, $0147 = $30, because its 23-character

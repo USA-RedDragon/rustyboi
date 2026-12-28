@@ -37,8 +37,8 @@
 //! the 1 MiB never enters a savestate unless something actually programmed it.
 //! Programming can only come from a Mobile Adapter download session, which
 //! needs a network backend rustyboi deliberately does not have (see
-//! `mobile.rs`), so in practice it stays erased. It rides in savestates but NOT
-//! in the .sav sidecar, which carries the battery-backed SRAM only.
+//! `mobile.rs`), so in practice it stays erased. The legacy .sav sidecar
+//! carries SRAM only; hosts can save the flash separately through `Cartridge`.
 
 use super::mapper::{Banking, Geom};
 use super::*;
@@ -53,6 +53,7 @@ const FLASH_SIZE: usize = 0x10_0000;
 const FLASH_SECTOR: usize = 0x2_0000;
 /// The chip's extra 256-byte region, reachable only via the $77/$77 command.
 const HIDDEN_SIZE: usize = 0x100;
+const FLASH_SAVE_SIZE: usize = FLASH_SIZE + HIDDEN_SIZE + 1;
 /// Flash command prologue addresses. The chip decodes only A0-A14 for these,
 /// so the window's bank number contributes bits 13-14 (Pan Docs writes them as
 /// `2:5555` / `1:4AAA` for window A, i.e. flash offsets $5555 and $2AAA).
@@ -139,6 +140,41 @@ impl Default for Mbc6State {
 // --- the cartridge-side access paths ----------------------------------------
 
 impl Cartridge {
+    /// Size of the separate durable flash payload, or zero on other mappers.
+    pub fn save_flash_size(&self) -> usize {
+        if matches!(self.mapper, Mapper::Mbc6(_)) {
+            FLASH_SAVE_SIZE
+        } else {
+            0
+        }
+    }
+
+    /// Export MBC6 flash into an exact-sized buffer: main array, hidden block,
+    /// then a lock byte (0 or 1). Does not write SRAM or volatile command state.
+    pub fn export_save_flash(&self, out: &mut [u8]) -> Result<(), String> {
+        let Mapper::Mbc6(m) = &self.mapper else {
+            return Err("cartridge has no flash".into());
+        };
+        m.state.flash.export_save(out)
+    }
+
+    /// Replace durable MBC6 flash after validating the whole payload. A
+    /// successful import establishes a clean baseline and leaves SRAM alone.
+    pub fn import_save_flash(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let Mapper::Mbc6(m) = &mut self.mapper else {
+            return Err("cartridge has no flash".into());
+        };
+        m.state.flash.import_save(bytes)
+    }
+
+    /// Take and clear the pending notification of a durable flash change.
+    pub fn take_save_flash_dirty(&mut self) -> bool {
+        let Mapper::Mbc6(m) = &mut self.mapper else {
+            return false;
+        };
+        std::mem::take(&mut m.state.flash.save_dirty)
+    }
+
     /// The 8 KiB mask-ROM page mapped at an MBC6 switchable-window address.
     /// Returns `None` for flash, addresses outside the split window, or other mappers.
     pub fn mbc6_rom_page(&self, addr: u16) -> Option<usize> {
@@ -268,9 +304,50 @@ pub(super) struct Flash {
     /// Sector-0 lockout latched by the $20 command. Non-volatile on hardware,
     /// so it rides in the savestate with everything else.
     sector0_locked: bool,
+    #[serde(skip)]
+    save_dirty: bool,
 }
 
 impl Flash {
+    fn export_save(&self, out: &mut [u8]) -> Result<(), String> {
+        if out.len() != FLASH_SAVE_SIZE {
+            return Err("invalid MBC6 flash save size".into());
+        }
+        let (data, tail) = out.split_at_mut(FLASH_SIZE);
+        let (hidden, lock) = tail.split_at_mut(HIDDEN_SIZE);
+        for (out, bytes) in [(data, &self.data), (hidden, &self.hidden)] {
+            if bytes.is_empty() {
+                out.fill(0xFF);
+            } else {
+                out.copy_from_slice(bytes);
+            }
+        }
+        lock[0] = u8::from(self.sector0_locked);
+        Ok(())
+    }
+
+    fn import_save(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() != FLASH_SAVE_SIZE {
+            return Err("invalid MBC6 flash save size".into());
+        }
+        let lock = bytes[FLASH_SAVE_SIZE - 1];
+        if lock > 1 {
+            return Err("invalid MBC6 flash lock byte".into());
+        }
+        for (array, bytes) in [
+            (&mut self.data, &bytes[..FLASH_SIZE]),
+            (&mut self.hidden, &bytes[FLASH_SIZE..FLASH_SAVE_SIZE - 1]),
+        ] {
+            array.clear();
+            if bytes.iter().any(|&byte| byte != 0xFF) {
+                array.extend_from_slice(bytes);
+            }
+        }
+        self.sector0_locked = lock != 0;
+        self.save_dirty = false;
+        Ok(())
+    }
+
     fn read(&self, offset: usize, addr: u16) -> u8 {
         match self.mode {
             FlashMode::Id => {
@@ -332,15 +409,11 @@ impl Flash {
                         self.mode = FlashMode::ProgramHidden;
                         self.buffer.clear();
                     }
-                    (0x60, 0x40) => {
-                        if wp {
-                            self.sector0_locked = false;
-                        }
-                        self.mode = FlashMode::Status;
-                    }
-                    (0x60, 0x20) => {
-                        if wp {
-                            self.sector0_locked = true;
+                    (0x60, 0x40 | 0x20) => {
+                        let locked = value == 0x20;
+                        if wp && self.sector0_locked != locked {
+                            self.sector0_locked = locked;
+                            self.save_dirty = true;
                         }
                         self.mode = FlashMode::Status;
                     }
@@ -378,7 +451,9 @@ impl Flash {
                 // Flash programming can only clear bits; setting them back
                 // takes an erase.
                 let slot = &mut array[a as usize & (size - 1)];
-                *slot &= v;
+                let next = *slot & v;
+                self.save_dirty |= *slot != next;
+                *slot = next;
             }
             self.mode = FlashMode::Status;
         } else if self.buffer.len() < PROGRAM_PAGE {
@@ -412,12 +487,17 @@ impl Flash {
         if self.data.is_empty() {
             return;
         }
-        self.data[start..start + len].fill(0xFF);
+        let bytes = &mut self.data[start..start + len];
+        if bytes.iter().any(|&byte| byte != 0xFF) {
+            bytes.fill(0xFF);
+            self.save_dirty = true;
+        }
     }
 
     fn erase_hidden(&mut self, wp: bool) {
         self.mode = FlashMode::Status;
         if wp {
+            self.save_dirty |= self.hidden.iter().any(|&byte| byte != 0xFF);
             self.hidden.clear();
         }
     }
