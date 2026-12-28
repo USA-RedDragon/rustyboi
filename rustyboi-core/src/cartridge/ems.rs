@@ -14,8 +14,7 @@ pub(super) fn detected(data: &[u8]) -> bool {
             .is_some_and(|tail| tail.iter().all(|&byte| byte == 0))
     };
     (data.get(0x147) == Some(&0x1B) && data.get(0x14A) == Some(&0xE1))
-        || padded(b"EMSMENU")
-        || padded(b"GB16M")
+        || (data.len() > 0x8000 && (padded(b"EMSMENU") || padded(b"GB16M")))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

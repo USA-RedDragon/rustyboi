@@ -41,3 +41,27 @@ fn configure_copies_the_latch_into_both_rom_addresses_without_remapping_sram() {
     gb.ext_write(&mut bus, 0x4000, 1);
     assert_eq!(gb.ext_read(&mut bus, 0xa000), 0xff);
 }
+
+#[test]
+fn title_hint_requires_more_than_a_standalone_menu() {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x134..0x139].copy_from_slice(b"GB16M");
+    assert_eq!(
+        Cartridge::from_bytes(&rom).unwrap().mapper_name(),
+        "ROM ONLY"
+    );
+    assert!(Cartridge::probe_rom_mapping(&rom).unwrap().is_none());
+
+    rom.resize(0x10000, 0xff);
+    assert_eq!(Cartridge::from_bytes(&rom).unwrap().mapper_name(), "EMS");
+    assert!(Cartridge::probe_rom_mapping(&rom).unwrap().is_some());
+}
+
+#[test]
+fn explicit_ems_marker_does_not_depend_on_image_size() {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x147] = 0x1b;
+    rom[0x14a] = 0xe1;
+    assert_eq!(Cartridge::from_bytes(&rom).unwrap().mapper_name(), "EMS");
+    assert!(Cartridge::probe_rom_mapping(&rom).unwrap().is_some());
+}
