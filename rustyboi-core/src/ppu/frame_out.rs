@@ -80,6 +80,38 @@ impl Ppu {
         std::mem::take(&mut self.out.fetch_debug_events)
     }
 
+    /// Append an observation for an already-chosen pipeline action.
+    #[cfg(feature = "fifo-trace")]
+    pub(in crate::ppu) fn record_fifo_observation(&mut self, kind: FetchDebugEventKind, addr: Option<u16>) {
+        if !self.out.fetch_debug_events_enabled {
+            return;
+        }
+        self.out.fetch_debug_events.push(FetchDebugEvent {
+            kind,
+            ppu_ticks: self.ticks,
+            x: self.x,
+            ly: self.clk.internal_ly_val,
+            fifo_size: self.fetcher.pixel_fifo.size(),
+            tile_index: 0,
+            tile_num: 0,
+            tile_attributes: 0,
+            tile_line: 0,
+            addr,
+            value: None,
+            lcdc: self.lcdc.reg,
+            tile_index_is_tile_data: false,
+            fetching_window: self.fetcher.is_fetching_window(),
+        });
+    }
+
+    /// Record the bus's actual VRAM/palette decision, without a second gate evaluation.
+    #[cfg(feature = "fifo-trace")]
+    pub(crate) fn observe_cpu_video_gate(&mut self, addr: u16, write: bool, blocked: bool, access_cc: u64) {
+        if matches!(addr, 0x8000..=0x9fff | 0xff69 | 0xff6b) {
+            self.record_fifo_observation(FetchDebugEventKind::CpuBusGate { write, blocked, access_cc }, Some(addr));
+        }
+    }
+
     pub fn take_pixel_debug_events(&mut self) -> Vec<PixelDebugEvent> {
         std::mem::take(&mut self.out.pixel_debug_events)
     }

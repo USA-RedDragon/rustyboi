@@ -356,6 +356,18 @@ impl Fetcher {
         (addr, byte, x_flip)
     }
 
+    /// Pending phase for passive observation, without a fetch or bus read.
+    #[cfg(feature = "fifo-trace")]
+    pub(super) fn observation_phase(&self) -> super::BackgroundFetchPhase {
+        use super::BackgroundFetchPhase as Phase;
+        match self.state {
+            State::TileNumber => Phase::TileNumber,
+            State::TileDataLow => Phase::TileDataLow,
+            State::TileDataHigh => Phase::TileDataHigh,
+            State::PushToFIFO => Phase::Push,
+        }
+    }
+
     pub(super) fn step(
         &mut self,
         mmio: &mut mmio::Mmio,

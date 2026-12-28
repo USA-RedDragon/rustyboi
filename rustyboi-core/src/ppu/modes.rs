@@ -394,7 +394,11 @@ impl Ppu {
             }
 
             self.x = 0;
+            #[cfg(feature = "fifo-trace")]
+            let before = self.fetcher.pixel_fifo.size();
             self.fetcher.reset();
+            #[cfg(feature = "fifo-trace")]
+            self.record_fifo_observation(super::FetchDebugEventKind::BgReset { before, window: false }, None);
             // Clear any pending sub-cc scx column lever from the previous
             // line; a new write this line re-arms it.
             self.m3.subcc_scx_apply_cc = wy2_disabled();

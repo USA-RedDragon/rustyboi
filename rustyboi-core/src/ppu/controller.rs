@@ -1110,12 +1110,40 @@ pub enum State {
     VBlank,
 }
 
+/// A pending operation of the modeled background fetcher.
+#[cfg(feature = "fifo-trace")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundFetchPhase {
+    TileNumber,
+    TileDataLow,
+    TileDataHigh,
+    Push,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FetchDebugEventKind {
     TileNumber,
     TileDataLow,
     TileDataHigh,
     PushToFifo,
+    /// The actual fetcher was called with this pending phase and queue depth.
+    #[cfg(feature = "fifo-trace")]
+    BgAttempt(BackgroundFetchPhase),
+    /// The call returned without committing a fetch or push.
+    #[cfg(feature = "fifo-trace")]
+    BgStalled(BackgroundFetchPhase),
+    /// The scheduler had no step on this dot; the current model has no Sleep state.
+    #[cfg(feature = "fifo-trace")]
+    BgIdle(BackgroundFetchPhase),
+    /// A line or window restart emptied the background queue.
+    #[cfg(feature = "fifo-trace")]
+    BgReset { before: usize, window: bool },
+    /// Aggregate renderer stall, not an individual sprite bus phase.
+    #[cfg(feature = "fifo-trace")]
+    SpritePenalty { dots: u8 },
+    /// A CPU data access decision at the bus, not a PPU STOP fetch gate.
+    #[cfg(feature = "fifo-trace")]
+    CpuBusGate { write: bool, blocked: bool, access_cc: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -21,3 +21,5 @@ pub use controller::{
     SgbBorderLayers, SGB_FRAME_HEIGHT, SGB_FRAME_SIZE, SGB_FRAME_WIDTH, WX, WY,
 };
 pub(crate) use controller::{lcdc_has, LCDCFlags, RenderedFrame};
+#[cfg(feature = "fifo-trace")]
+pub use controller::BackgroundFetchPhase;

@@ -33,7 +33,12 @@ zip = ["dep:zip"]
 # loops over it). An embedder that runs every instruction outside rustyboi
 # (`GB::ext_begin`, `GB::ext_control`) leaves it out of its binary.
 interpreter = []
+fifo-trace = []
 savestate = ["dep:bincode"]
+
+[[test]]
+name = "fifo_trace_external"
+required-features = ["fifo-trace"]
 
 [dependencies]
 clap = { workspace = true, optional = true }

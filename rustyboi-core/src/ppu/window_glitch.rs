@@ -118,7 +118,11 @@ impl Ppu {
     pub(in crate::ppu) fn begin_window_draw_at_tile(&mut self, window_x: u8, start_tile: u8) {
         self.win.win_y_pos = self.win.win_y_pos.wrapping_add(1);
         self.win.win_draw_started = true;
+        #[cfg(feature = "fifo-trace")]
+        let before = self.fetcher.pixel_fifo.size();
         self.fetcher.start_window_at_tile(window_x, start_tile);
+        #[cfg(feature = "fifo-trace")]
+        self.record_fifo_observation(super::FetchDebugEventKind::BgReset { before, window: true }, None);
         self.win.we_glitch_tile_starts = [None; 2];
         self.win.win_kill_tap_late = true;
         self.win.window_started_this_line = true;

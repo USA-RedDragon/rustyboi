@@ -7,6 +7,9 @@ use super::controller::{
     WX, WXEN_COMMIT_DELAY, WYTRIG_COMMIT_DELAY,
 };
 
+#[cfg(all(test, feature = "fifo-trace"))]
+mod fifo_trace_tests;
+
 impl Ppu {
     // Window-Y activation latch. Hardware compares LY against WY at three fixed
     // checkpoints per frame; once any comparison hits, the window is armed for the
@@ -819,7 +822,7 @@ impl Ppu {
                     let mut phase = 0u8;
                     loop {
                         let fls = self.wg_apply(self.fetcher_lcdc_state());
-                        if let Some(event) = self.fetcher.step(
+                        if let Some(event) = self.step_observed_fetcher(
                             mmio,
                             fls,
                             crate::ppu::fetcher::FetchPos {
@@ -892,6 +895,25 @@ impl Ppu {
         false
     }
 
+    #[inline(always)]
+    fn step_observed_fetcher(
+        &mut self,
+        mmio: &mut mmio::Mmio,
+        lcdc: fetcher::FetcherLcdcState,
+        pos: fetcher::FetchPos,
+    ) -> Option<fetcher::FetcherDebugEvent> {
+        #[cfg(feature = "fifo-trace")]
+        let phase = self.fetcher.observation_phase();
+        #[cfg(feature = "fifo-trace")]
+        self.record_fifo_observation(super::FetchDebugEventKind::BgAttempt(phase), None);
+        let event = self.fetcher.step(mmio, lcdc, pos);
+        #[cfg(feature = "fifo-trace")]
+        if event.is_none() {
+            self.record_fifo_observation(super::FetchDebugEventKind::BgStalled(phase), None);
+        }
+        event
+    }
+
     /// One BG/window fetcher step and everything that reacts to the event it
     /// emits: the tile-fetch bookkeeping, the DMG window bus-glitch journal, the
     /// sub-dot SCX/SCY re-resolves and the FIFO overwrites they drive.
@@ -903,8 +925,15 @@ impl Ppu {
     #[inline(always)]
     fn mode3_fetch_step(&mut self, mmio: &mut mmio::Mmio, cadence_even: bool, fetcher_lcdc_state: fetcher::FetcherLcdcState, pending_discard: u8) -> bool {
         let mut push_this_dot = false;
+        #[cfg(feature = "fifo-trace")]
+        if !cadence_even {
+            self.record_fifo_observation(
+                super::FetchDebugEventKind::BgIdle(self.fetcher.observation_phase()),
+                None,
+            );
+        }
         if cadence_even
-            && let Some(event) = self.fetcher.step(mmio, fetcher_lcdc_state, crate::ppu::fetcher::FetchPos {
+            && let Some(event) = self.step_observed_fetcher(mmio, fetcher_lcdc_state, crate::ppu::fetcher::FetchPos {
                 window_line: self.win.win_y_pos,
                 display_x: self.x,
                 pending_discard,
@@ -1509,6 +1538,11 @@ impl Ppu {
         if self.fetcher.pixel_fifo.size() != 0 && self.objs.pixel_transfer_warmup == 0 {
             self.objs.sprite_fetch_stall = self.sprite_fetch_penalty_for_current_x(mmio).unwrap_or(0);
             if self.objs.sprite_fetch_stall > 0 {
+                #[cfg(feature = "fifo-trace")]
+                self.record_fifo_observation(
+                    super::FetchDebugEventKind::SpritePenalty { dots: self.objs.sprite_fetch_stall },
+                    None,
+                );
                 self.objs.sprite_fetch_stall -= 1;
                 return;
             }
@@ -1574,7 +1608,7 @@ impl Ppu {
                     // +1/+3/+5 via the anchored cadence.
                     self.wg_set_anchor(0);
                     let fls = self.wg_apply(self.fetcher_lcdc_state());
-                    if let Some(event) = self.fetcher.step(
+                    if let Some(event) = self.step_observed_fetcher(
                         mmio,
                         fls,
                         crate::ppu::fetcher::FetchPos {
@@ -1696,7 +1730,7 @@ impl Ppu {
                 // anchored cadence.
                 self.wg_set_anchor(1);
                 let fls = self.wg_apply(self.fetcher_lcdc_state());
-                if let Some(event) = self.fetcher.step(
+                if let Some(event) = self.step_observed_fetcher(
                     mmio,
                     fls,
                     crate::ppu::fetcher::FetchPos {

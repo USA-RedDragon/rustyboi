@@ -525,7 +525,11 @@ impl<'a> Bus<'a> {
     /// loop. Still no tick: the +4 fetch charge stays deferred to consumption.
     pub(crate) fn peek_fetch(&mut self, addr: u16) -> u8 {
         self.flush_lag();
-        if self.ppu_locks_access(addr, self.mmio.master_cc()) {
+        let gate_cc = self.mmio.master_cc();
+        let ppu_blocked = self.ppu_locks_access(addr, gate_cc);
+        #[cfg(feature = "fifo-trace")]
+        self.ppu.observe_cpu_video_gate(addr, false, ppu_blocked, gate_cc);
+        if ppu_blocked {
             return 0xFF;
         }
         self.mmio.read(addr)
@@ -1035,7 +1039,10 @@ impl<'a> Bus<'a> {
         self.tick_m();
         // VRAM is inaccessible to the CPU during Mode 3, OAM during Mode 2/3; a
         // blocked read returns open-bus 0xFF. Only while the LCD is on.
-        if self.ppu_locks_access(addr, vram_read_cc) {
+        let ppu_blocked = self.ppu_locks_access(addr, vram_read_cc);
+        #[cfg(feature = "fifo-trace")]
+        self.ppu.observe_cpu_video_gate(addr, false, ppu_blocked, vram_read_cc);
+        if ppu_blocked {
             // DMG OAM-bug: even though the OAM read returns open-bus 0xFF (the PPU
             // owns OAM in mode 2/3), a CPU OAM read during mode 2 still corrupts
             // the scanned row. `oam_bug_read_row` is Some only on DMG, mode 2,
@@ -1267,7 +1274,13 @@ impl<'a> Bus<'a> {
                 base
             }
         };
-        if !self.mmio.dma_active() && self.ppu_blocks(addr, false, write_block_cc) {
+        let consult_ppu = !self.mmio.dma_active();
+        let ppu_blocked = consult_ppu && self.ppu_blocks(addr, false, write_block_cc);
+        #[cfg(feature = "fifo-trace")]
+        if consult_ppu {
+            self.ppu.observe_cpu_video_gate(addr, true, ppu_blocked, write_block_cc);
+        }
+        if ppu_blocked {
             // DMG OAM-bug: the PPU owns OAM in mode 2/3 so the write is dropped,
             // but a write to OAM during mode 2 still corrupts the scanned row.
             // Sample the row at the access start (pre-tick), matching the read
