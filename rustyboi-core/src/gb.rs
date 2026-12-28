@@ -1513,6 +1513,14 @@ impl GB {
         self.presented_frame()
     }
 
+    /// Present the current picture for an external CPU, servicing SGB transfers on a completed frame.
+    pub fn ext_take_frame(&mut self) -> Frame {
+        if self.ppu.frame_ready() {
+            self.mmio.service_sgb_vram_transfer(self.ppu.dmg_shade_frame());
+        }
+        self.presented_frame()
+    }
+
     /// Immutable view of the Super Game Boy state (None on non-SGB hardware).
     /// Frontends use this for mask/border presentation.
     pub fn sgb(&self) -> Option<&crate::sgb::Sgb> {

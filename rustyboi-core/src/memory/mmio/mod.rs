@@ -2837,7 +2837,6 @@ impl Mmio {
     /// addressing (Donkey Kong '94 transfers with LCDC.4=0), scroll, BGP —
     /// exactly like hardware. Call once per VBlank with the completed frame.
     /// No-op on non-SGB hardware.
-    #[cfg(feature = "interpreter")]
     pub(crate) fn service_sgb_vram_transfer(&mut self, shade_frame: &[u8; crate::ppu::FRAMEBUFFER_SIZE]) {
         let pending = self.input.sgb_mut().and_then(|s| s.take_pending_trn());
         if let Some(command) = pending {
