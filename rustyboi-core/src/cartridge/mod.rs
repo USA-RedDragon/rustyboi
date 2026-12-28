@@ -7018,7 +7018,7 @@ mod tests {
     fn make_trimmed_mbc1m() -> Vec<u8> {
         let mut rom = make_sized_rom(0x01, 0x05, 33 * 0x4000);
         for base in [0usize, 0x4000, 0x44000] {
-            rom[base + 0x104..base + 0x134].copy_from_slice(&LICENSED_LOGO);
+            rom[base + 0x104..base + 0x134].copy_from_slice(&super::mbc1::MBC1M_LOGO);
             rom[base + 0x147] = 0x01;
             rom[base + 0x148] = if base == 0 { 0x05 } else { 0x03 };
             let sum = rom[base + 0x134..base + 0x14D]
@@ -7027,6 +7027,22 @@ mod tests {
             rom[base + 0x14D] = sum;
         }
         rom
+    }
+
+    #[test]
+    fn mbc1m_requires_nintendo_logo_evidence() {
+        let mut rom = vec![0; 0x100000];
+        rom[0x147] = MBC1;
+        rom[0x148] = 0x05;
+        assert!(!Cartridge::detect_mbc1_multicart(MBC1, &rom));
+        let logo = super::mbc1::MBC1M_LOGO;
+        rom[0x104..0x134].copy_from_slice(&logo);
+        assert!(!Cartridge::detect_mbc1_multicart(MBC1, &rom));
+        rom[0x40104..0x40134].copy_from_slice(&logo);
+        assert!(Cartridge::detect_mbc1_multicart(MBC1, &rom));
+        rom[0x104] ^= 1;
+        rom[0x40104] ^= 1;
+        assert!(!Cartridge::detect_mbc1_multicart(MBC1, &rom));
     }
 
     #[test]
