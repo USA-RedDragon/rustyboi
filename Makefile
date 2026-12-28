@@ -340,6 +340,17 @@ report-update-hook: ## pre-commit entry: fast-skip unless core/manifest is stage
 coverage: lcov.info ## Combined coverage (unit tests + ROM suites) -> lcov.info
 	@test "$$(<"$(COV_TD)/suite-status")" = 0
 
+.PHONY: coverage-ci-build
+coverage-ci-build:
+	@$(NEED_382)
+	$(COV_SETENV)
+	rm -f "$(COV_TD)"/*.profraw
+	cargo test $(COV_CRATES) --no-run --message-format=json | python3 tools/coverage-ci.py inventory
+	cargo test $(COV_CRATES) --doc
+	cargo build --release -p rustyboi-test-runner
+	python3 tools/deatomize-coverage.py "$(COV_RUNNER)"
+	python3 tools/coverage-ci.py pack
+
 # The instrumented runner: build the unit tests + runner under llvm-cov's env,
 # then de-atomize its coverage counters in place (rustc hardcodes ATOMIC counters
 # -> 15-21x on the hot loop; lock->nop = ~2.4x). .PHONY so coverage is always fresh.

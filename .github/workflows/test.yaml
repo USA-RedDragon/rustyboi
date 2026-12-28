@@ -391,36 +391,60 @@ jobs:
               ;;
           esac
 
-  # No PGO: `make coverage` builds its own instrumented tree and never reads
-  # target/pgo (coverage instrumentation and -Cprofile-use don't mix here).
-  coverage:
-    name: 'host / coverage'
+  coverage-build:
+    name: 'host / coverage build'
     runs-on: ubuntu-24.04
-    needs: build-roms
-    timeout-minutes: 90
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install ALSA + udev headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/llvm-cov-target
+          key: coverage-build-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: coverage-build-
+      - name: Install Rust + llvm-tools
+        run: |
+          rustup default stable
+          rustup component add llvm-tools-preview
+      - name: Install cargo-llvm-cov
+        run: cargo install cargo-llvm-cov
+      - name: Build coverage objects and run doctests
+        run: make coverage-ci-build
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-coverage-build
+          path: coverage-build.tar
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+
+  coverage:
+    name: 'host / coverage firmware tests'
+    runs-on: ubuntu-24.04
+    needs: [build-roms, coverage-build]
+    timeout-minutes: 15
     env:
       BIOS_URL: ${{ secrets.BIOS_URL }}
       BIOS_PASSWORD: ${{ secrets.BIOS_PASSWORD }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install ALSA + udev headers (rustyboi-platform → cpal/rodio)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: host-coverage-build
+      - name: Restore coverage objects
+        run: tar xf coverage-build.tar
       - name: Download first-party ROMs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: first-party-roms
           path: test-roms/build
-      - name: Cache cargo + build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: coverage-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: coverage-
       - name: Cache ROM set
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -436,16 +460,92 @@ jobs:
           for f in sgb1.sfc sgb2.sfc; do
             [ -f "bios/$f" ] || { echo "::error::$f not in the BIOS archive; the SGB firmware tests cannot run"; exit 1; }
           done
+      - name: Fetch ROMs
+        run: make setup
+      - name: Run remaining unit and integration tests
+        run: python3 tools/coverage-ci.py firmware-tests
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-coverage-firmware-tests
+          path: coverage-ci-output/firmware-tests/
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage-public:
+    name: 'host / coverage ${{ matrix.group }}'
+    runs-on: ubuntu-24.04
+    needs: [build-roms, coverage-build]
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [public-tests, roms]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: host-coverage-build
+      - name: Restore coverage objects
+        run: tar xf coverage-build.tar
+      - name: Download first-party ROMs
+        if: matrix.group == 'roms'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: first-party-roms
+          path: test-roms/build
+      - name: Cache ROM set
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gb-test-roms
+          key: roms-linux-v7.0-gambatte5a41a68c-shootout7c6ee9ba-daidcpp-magen050-ltgce015ca2-sketch02a-gbchw631e600
+      - name: Fetch ROMs
+        run: make setup
+      - name: Run coverage shard
+        env:
+          COVERAGE_GROUP: ${{ matrix.group }}
+        run: python3 tools/coverage-ci.py "$COVERAGE_GROUP"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-coverage-${{ matrix.group }}
+          path: coverage-ci-output/${{ matrix.group }}/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Check shard result
+        env:
+          COVERAGE_GROUP: ${{ matrix.group }}
+        run: test "$(cat "coverage-ci-output/$COVERAGE_GROUP/result")" = 0
+
+  coverage-report:
+    name: 'host / coverage'
+    runs-on: ubuntu-24.04
+    needs: [coverage-build, coverage, coverage-public]
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: host-coverage-build
+      - name: Restore coverage objects
+        run: tar xf coverage-build.tar
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: host-coverage-firmware-tests
+          path: coverage-ci-output/firmware-tests
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: host-coverage-public-tests
+          path: coverage-ci-output/public-tests
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: host-coverage-roms
+          path: coverage-ci-output/roms
       - name: Install Rust + llvm-tools
         run: |
           rustup default stable
           rustup component add llvm-tools-preview
-      - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov
-      - name: Fetch ROMs
-        run: make setup
-      - name: Generate combined coverage (unit tests + ROM suites)
-        run: make coverage
+      - name: Merge coverage profiles and export LCOV
+        run: python3 tools/coverage-ci.py report
       - name: Upload to Codecov
         if: ${{ !cancelled() && hashFiles('lcov.info') != '' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
