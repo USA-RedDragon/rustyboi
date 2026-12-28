@@ -38,7 +38,8 @@ COV_PROFDATA := $(COV_TD)/rustyboi.profdata
 # Prefix every coverage recipe: point cargo at the instrumented target dir and
 # pull in llvm-cov's coverage env (RUSTFLAGS, LLVM_PROFILE_FILE). Deterministic,
 # so re-sourcing it per recipe is fine.
-COV_SETENV = export CARGO_TARGET_DIR=$(COV_TD); source <(cargo llvm-cov show-env --sh)
+COV_SETENV = export CARGO_TARGET_DIR=$(COV_TD); cov_env="$$(cargo llvm-cov show-env --sh)"; source /dev/stdin <<< "$$cov_env"
+COV_TEST_RUNNER = --config 'target.x86_64-unknown-linux-gnu.runner = ["python3", "$(CURDIR)/tools/run-coverage-test.py"]'
 
 # Web (wasm) coverage — a SEPARATE pipeline from `make coverage`. The host
 # llvm-cov build can't compile rustyboi-web (web-sys/wasm-bindgen are wasm-only),
@@ -337,26 +338,31 @@ report-update-hook: ## pre-commit entry: fast-skip unless core/manifest is stage
 # ---------------------------------------------------------------------------
 
 coverage: lcov.info ## Combined coverage (unit tests + ROM suites) -> lcov.info
+	@test "$$(<"$(COV_TD)/suite-status")" = 0
 
 # The instrumented runner: build the unit tests + runner under llvm-cov's env,
 # then de-atomize its coverage counters in place (rustc hardcodes ATOMIC counters
 # -> 15-21x on the hot loop; lock->nop = ~2.4x). .PHONY so coverage is always fresh.
 $(COV_RUNNER):
 	@$(NEED_382)
+	rm -f lcov.info lcov.info.tmp "$(COV_TD)/suite-status"
 	$(COV_SETENV)
 	rm -f "$(COV_TD)"/*.profraw "$(COV_TD)"/*.profdata
-	cargo test $(COV_CRATES)
+	cargo test $(COV_TEST_RUNNER) $(COV_CRATES)
 	cargo build --release -p rustyboi-test-runner
 	python3 tools/deatomize-coverage.py "$@"
 
 # Run the whole suite board against the instrumented runner ($<) to emit its
 # .profraw, then merge the tree (unit-test + suite profraws) into one profdata.
 # RB_SHARDS=4: instrumented threads false-share the counter array, so shard into
-# processes (merged via %p). Report-only (|| true): the test matrix owns the gate.
+# processes (merged via %p).
 $(COV_PROFDATA): $(COV_RUNNER)
 	@$(NEED_382)
 	$(COV_SETENV)
-	RB_SKIP_SETUP=1 RB_SKIP_BUILD=1 RB_SHARDS=4 RB_BIN="$<" ./tools/run-suites.sh all || true
+	suite_status=0
+	RB_SKIP_SETUP=1 RB_SKIP_BUILD=1 RB_SHARDS=4 RB_BIN="$<" ./tools/run-suites.sh all || suite_status=$$?
+	if [ "$$suite_status" -gt 1 ]; then exit "$$suite_status"; fi
+	printf '%s\n' "$$suite_status" > "$(COV_TD)/suite-status"
 	"$$(rustc --print target-libdir)/../bin/llvm-profdata" merge -sparse -o "$@" "$(COV_TD)"/*.profraw
 
 # Export ONE lcov over the runner + every unit-test binary. cargo-llvm-cov's
@@ -370,8 +376,10 @@ lcov.info: $(COV_PROFDATA) $(COV_RUNNER)
 	  | jq -rR 'fromjson? | select(.executable and .profile.test) | .executable')"
 	"$$(rustc --print target-libdir)/../bin/llvm-cov" export -format=lcov -instr-profile="$<" \
 	  "$(COV_RUNNER)" $$(printf ' -object %s' $$objs) \
-	  --ignore-filename-regex='(\.cargo/registry|\.rustup/|/rustc/)' > "$@"
-	echo "wrote $@ ($$(grep -c '^SF:' "$@") source files)"
+	  --ignore-filename-regex='(\.cargo/registry|\.rustup/|/rustc/)' > "$@.tmp"
+	files="$$(grep -c '^SF:' "$@.tmp")"
+	mv "$@.tmp" "$@"
+	echo "wrote $@ ($$files source files)"
 
 bench: ## Perf benchmark over ROMs (ROMS="f1 f2..." | ROMS_DIR=dir; FRAMES=5000 BIN=...)
 	@$(NEED_382)

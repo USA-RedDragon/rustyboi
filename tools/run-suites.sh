@@ -554,7 +554,7 @@ run_suite() {
         # array per process, so threads false-share it catastrophically;
         # separate processes get private counters (merged via %p profraws).
         log "Running suite '$suite' (mode=$smode shards=$RB_SHARDS jobs=1 ${frames#-} frames)"
-        local k
+        local k pid status result pids=''
         for k in $(seq 1 "$RB_SHARDS"); do
             if [ "$frames" != "-" ]; then
                 run_bin --manifest "$manifest" --mode "$smode" --jobs 1 \
@@ -564,33 +564,64 @@ run_suite() {
                 run_bin --manifest "$manifest" --mode "$smode" --jobs 1 \
                     --shard "$k/$RB_SHARDS" --json "$out.$k" >/dev/null 2>&1 &
             fi
+            pids="$pids $!"
         done
-        wait
-        "$PY" - "$out" "$RB_SHARDS" <<'PY'
+        status=0
+        for pid in $pids; do
+            result=0
+            wait "$pid" || result=$?
+            if [ "$result" -gt 1 ]; then status=$result; fi
+        done
+        if [ "$status" -gt 1 ]; then
+            warn "suite '$suite': a shard exited $status"
+            rm -f "$out" "$out".*
+            return 2
+        fi
+        if ! "$PY" - "$out" "$RB_SHARDS" <<'PY'
 import json, sys
 out, n = sys.argv[1], int(sys.argv[2])
 tot = {"passed": 0, "failed": 0, "total": 0}
 for k in range(1, n + 1):
     d = json.load(open(f"{out}.{k}"))
+    if d["passed"] + d["failed"] != d["total"] or d["skipped_roms"] != 0:
+        raise ValueError("incomplete shard result")
     for key in tot:
         tot[key] += d[key]
 json.dump(tot, open(out, "w"))
 PY
+        then
+            warn "suite '$suite': a shard report is missing or invalid"
+            rm -f "$out" "$out".*
+            return 2
+        fi
         rm -f "$out".*
     elif [ "$frames" != "-" ]; then
         log "Running suite '$suite' (mode=$smode jobs=$JOBS ${frames#-} frames)"
         run_bin --manifest "$manifest" --mode "$smode" --jobs "$JOBS" \
-            --frames "$frames" --json "$out" || true
+            --frames "$frames" --json "$out" || {
+                [ "$?" -eq 1 ] || { rm -f "$out"; return 2; }
+            }
     else
         log "Running suite '$suite' (mode=$smode jobs=$JOBS ${frames#-} frames)"
         run_bin --manifest "$manifest" --mode "$smode" --jobs "$JOBS" \
-            --json "$out" || true   # runner exits 1 on any fail; we gate on counts
+            --json "$out" || {
+                [ "$?" -eq 1 ] || { rm -f "$out"; return 2; }
+            }
     fi
 
     local passed total failed
-    passed="$(json_field "$out" passed)"
-    total="$(json_field "$out" total)"
-    failed="$(json_field "$out" failed)"
+    if ! passed="$(json_field "$out" passed)" \
+        || ! total="$(json_field "$out" total)" \
+        || ! failed="$(json_field "$out" failed)"; then
+        warn "suite '$suite': missing or invalid runner result"
+        rm -f "$out"
+        return 2
+    fi
+    if [ "$total" -eq 0 ] || [ "$((passed + failed))" -ne "$total" ]; then
+        warn "suite '$suite': incomplete runner result"
+        rm -f "$out"
+        return 2
+    fi
     rm -f "$out"
 
     if [ "$suite" = "gambatte" ]; then
@@ -843,6 +874,8 @@ fi
 
 rc=0
 for suite in "$@"; do
-    run_suite "$suite" || rc=1
+    status=0
+    run_suite "$suite" || status=$?
+    if [ "$status" -gt "$rc" ]; then rc=$status; fi
 done
 exit "$rc"

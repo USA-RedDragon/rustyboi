@@ -447,6 +447,7 @@ jobs:
       - name: Generate combined coverage (unit tests + ROM suites)
         run: make coverage
       - name: Upload to Codecov
+        if: ${{ !cancelled() && hashFiles('lcov.info') != '' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: lcov.info
