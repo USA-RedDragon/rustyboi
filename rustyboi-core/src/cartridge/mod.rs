@@ -3546,7 +3546,7 @@ impl memory::Addressable for Cartridge {
                 // MBC7 stage-1 unlock (stage 2 is 0x40 to 0x4000-0x5FFF).
                 Mapper::Mbc7(m) => m.ram_enabled = (value & 0x0F) == 0x0A,
                 // HuC1 IR select: $0E maps the IR transceiver, else RAM (no disable).
-                Mapper::HuC1(m) => m.state.ir_mode = (value & 0x0F) == 0x0E,
+                Mapper::HuC1(m) => m.state.ir_mode = value == 0x0E,
                 // HuC3 RAM/RTC/IR select (low nibble).
                 Mapper::HuC3(m) => m.state.mode = value & 0x0F,
                 // Pocket Camera gates RAM WRITES only.
@@ -6708,11 +6708,33 @@ mod tests {
     }
 
     #[test]
+    fn huc1_only_literal_ir_key_selects_the_port() {
+        let mut cart = huc1_cart();
+        for selector in [0x0000, 0x1FFF] {
+            for value in u8::MIN..=u8::MAX {
+                cart.write(selector, 0);
+                cart.write(0xA000, 0x42);
+                cart.write(0xBFFF, 0x57);
+                cart.write(selector, 0x0E);
+                assert_eq!(cart.read(0xA000), 0xC0);
+                cart.write(selector, value);
+                let expected = if value == 0x0E { [0xC0; 2] } else { [0x42, 0x57] };
+                assert_eq!(
+                    [cart.read(0xA000), cart.read(0xBFFF)],
+                    expected,
+                    "selector {selector:#06x}, value {value:#04x}"
+                );
+                cart.write(0xBFFF, 1);
+                cart.write(selector, 0);
+                assert_eq!(cart.read(0xBFFF), if value == 0x0E { 0x57 } else { 1 });
+            }
+        }
+    }
+
+    #[test]
     fn huc1_ir_mode_switches_a000_region() {
         let mut cart = huc1_cart();
         cart.write(0xA000, 0x42);
-        // Low nibble 0xE selects IR mode; reads see "no light" and writes
-        // drive the LED instead of RAM.
         cart.write(0x0000, 0x0E);
         assert_eq!(cart.read(0xA000), 0xC0);
         cart.write(0xA000, 0x01);

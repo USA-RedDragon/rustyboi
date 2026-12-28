@@ -25,9 +25,8 @@ impl Banking for HuC1 {
 
 // --- state ---------------------------------------------------------------
 
-/// HuC-1 state. RAM is always enabled; the 0x0000-0x1FFF register only selects
-/// whether A000-BFFF accesses RAM (default) or the IR transceiver (low nibble
-/// == 0xE).
+/// HuC-1 state. RAM is always enabled; writes of exactly 0x0E to 0x0000-0x1FFF
+/// route A000-BFFF to the IR transceiver. Other writes select RAM.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) struct HuC1State {
     pub(super) ir_mode: bool,
