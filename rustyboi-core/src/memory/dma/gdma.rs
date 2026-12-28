@@ -75,10 +75,8 @@ impl Mmio {
 
     /// Execute a CGB General-Purpose DMA (GDMA) transfer synchronously.
     /// Copies `length` bytes from `self.dma.hdma.source` into VRAM starting at
-    /// `self.dma.hdma.dest`. Matches hardware:
-    ///   - If the LCD is off, GDMA does not run.
-    ///   - Destination clamped if it would overflow the 16-bit address
-    ///     space.
+    /// `self.dma.hdma.dest`. The destination counter stops the transfer on
+    /// 16-bit overflow, leaving untransferred blocks in FF55.
     pub(super) fn execute_gdma(&mut self, length: usize) {
         // In hardware the `length` bytes are
         // transferred regardless of LCD state. The LCD-off branch only zeroes the
@@ -173,6 +171,7 @@ impl Mmio {
 
         self.dma.hdma.source = src;
         self.dma.hdma.dest = dst;
+        self.dma.hdma.length = (((length - effective_length) / 16) as u8).wrapping_sub(1) & 0x7F;
 
         // Hardware charges `2 + 2*ds` cc per byte for the entire
         // transfer plus a single trailing `cc += 4`, regardless of block count

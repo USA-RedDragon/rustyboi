@@ -448,7 +448,7 @@ impl Mmio {
             self.dma.hdma.length = self.dma.hdma.length.wrapping_sub(1) & 0x7F;
             // After underflow from 0x00 -> 0xFF -> masked = 0x7F the transfer
             // is complete: FF55 reads 0xFF.
-            if self.dma.hdma.length == 0x7F {
+            if self.dma.hdma.length == 0x7F || self.dma.hdma.dest == 0 {
                 self.dma.hdma.enabled = false;
             }
         }
@@ -1059,7 +1059,6 @@ impl Mmio {
                 // GDMA kick (synchronous).
                 let total_bytes = (length_blocks_minus_1 as usize + 1) * 16;
                 self.execute_gdma(total_bytes);
-                self.dma.hdma.length = 0x7F; // FF55 reads 0xFF
             } else {
                 // Arm HDMA. Fire the first block now if
                 // LCD off; otherwise gate the immediate kick
@@ -1095,6 +1094,88 @@ mod hblank_dma_tests {
     use crate::memory::mmio::{Mmio, REG_HDMA5};
     use crate::memory::Addressable;
     use crate::ppu;
+
+    fn destination_counter_case(dst: u16, length: u8, hblank: bool) -> Mmio {
+        let mut m = Mmio::new();
+        m.set_cgb_features_enabled(true);
+        for i in 0..0x200u16 {
+            m.write(0xC000 + i, (i / 0x10) as u8);
+            m.write(0x8000 + i, 0xA5);
+            m.write(0x9E00 + i, 0xA5);
+        }
+        for (reg, value) in [
+            (0xFF51, 0xC0),
+            (0xFF52, 0),
+            (0xFF53, (dst >> 8) as u8),
+            (0xFF54, dst as u8),
+        ] {
+            m.write(reg, value);
+        }
+        if hblank {
+            m.io_registers.write(ppu::LCD_CONTROL, 0x91);
+        }
+        m.write(REG_HDMA5, length | (u8::from(hblank) << 7));
+        if hblank {
+            for line in 1..=32 {
+                m.io_registers.write(ppu::LY, line);
+                m.step_hdma(Some(false));
+                m.step_hdma(Some(true));
+                for _ in 0..8 {
+                    m.step_hdma_deferred();
+                }
+            }
+        }
+        m
+    }
+
+    /// The full destination counter, not the physical VRAM window, ends a transfer.
+    #[test]
+    fn gdma_destination_counter_abort_preserves_remaining_blocks() {
+        let mut m = destination_counter_case(0xFF80, 0x0F, false);
+        assert_eq!(m.read(REG_HDMA5), 0x87, "eight requested blocks remain");
+        for i in 0..0x80 {
+            assert_eq!(m.read(0x9F80 + i), (i / 0x10) as u8);
+            assert_eq!(m.read(0x8000 + i), 0xA5);
+        }
+        m.write(REG_HDMA5, 1);
+        assert_eq!(m.read(REG_HDMA5), 0xFF);
+        for i in 0..0x20 {
+            assert_eq!(m.read(0x8000 + i), (8 + i / 0x10) as u8);
+        }
+    }
+
+    /// A later HBlank must not continue a transfer aborted at the destination limit.
+    #[test]
+    fn hdma_destination_counter_abort_prevents_physical_wrap() {
+        let m = destination_counter_case(0xFF80, 0x0F, true);
+        for i in 0..0x80 {
+            assert_eq!(m.read(0x9F80 + i), (i / 0x10) as u8);
+            assert_eq!(
+                m.read(0x8000 + i),
+                0xA5,
+                "transfer was stopped before byte {i}"
+            );
+        }
+        assert_eq!(m.read(REG_HDMA5), 0x87);
+    }
+
+    #[test]
+    fn vdma_destination_counter_allows_alias_wrap_and_exact_end() {
+        for hblank in [false, true] {
+            let m = destination_counter_case(0x9F80, 0x0F, hblank);
+            assert_eq!(m.read(REG_HDMA5), 0xFF);
+            for i in 0..0x80 {
+                assert_eq!(m.read(0x9F80 + i), (i / 0x10) as u8);
+                assert_eq!(m.read(0x8000 + i), (8 + i / 0x10) as u8);
+            }
+            let m = destination_counter_case(0xFFE0, 1, hblank);
+            assert_eq!(m.read(REG_HDMA5), 0xFF);
+            for i in 0..0x20 {
+                assert_eq!(m.read(0x9FE0 + i), (i / 0x10) as u8);
+                assert_eq!(m.read(0x8000 + i), 0xA5);
+            }
+        }
+    }
 
     /// A 5-block HBlank DMA (WRAM->VRAM), armed and enabled, positioned at the
     /// STAT mode-3->0 edge of line 46 that the fallback path arms on.
