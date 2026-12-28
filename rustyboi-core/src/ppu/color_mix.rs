@@ -542,6 +542,7 @@ impl Ppu {
 
         // First, resolve object-to-object priority to find the highest priority opaque sprite pixel
         let mut selected_sprite: Option<(&Sprite, u8, (u8, u8, u8))> = None; // (sprite, pixel_idx, color)
+        let priority_by_x = mmio.object_priority_by_x();
 
         for sprite in &self.objs.sprites_on_line {
             // Sprite X coordinate is offset by 8, Y coordinate is offset by 16
@@ -573,8 +574,7 @@ impl Ppu {
 
                             // Check if this sprite has higher priority than the currently selected one
                             let is_higher_priority = if let Some((current_sprite, _, _)) = selected_sprite {
-                                if mmio.is_cgb_features_enabled() {
-                                    // CGB mode: Only OAM position matters (lower index = higher priority)
+                                if !priority_by_x {
                                     sprite.oam_index < current_sprite.oam_index
                                 } else {
                                     // DMG mode: X coordinate first, then OAM position

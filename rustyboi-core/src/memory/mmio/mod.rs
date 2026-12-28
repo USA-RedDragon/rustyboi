@@ -236,6 +236,7 @@ pub const REG_BCPS: u16 = 0xFF68; // Background Color Palette Specification
 pub(crate) const REG_BCPD: u16 = 0xFF69; // Background Color Palette Data
 pub const REG_OCPS: u16 = 0xFF6A; // Object Color Palette Specification
 pub(crate) const REG_OCPD: u16 = 0xFF6B; // Object Color Palette Data
+const REG_OPRI: u16 = 0xFF6C;
 
 /// Per-register "unused bits read 1" masks, OR-ed into the raw value on read.
 ///
@@ -1024,6 +1025,11 @@ impl Mmio {
         } else {
             spec
         }
+    }
+
+    /// Whether opaque object overlaps use leftmost X before OAM index.
+    pub(crate) fn object_priority_by_x(&self) -> bool {
+        !self.cgb_features_enabled || self.io_registers.read(REG_OPRI) & 1 != 0
     }
 
     /// BCPD/OCPD read: the low 6 bits of the spec address the palette window.
@@ -3573,8 +3579,12 @@ impl memory::Addressable for Mmio {
                             (raw & !0x02) | if signal || field_2_pulldown { 0x00 } else { 0x02 }
                         }
                         // OPRI (0xFF6C): only bit 0 implemented; bits 1-7 read 1.
-                        0xFF6C if self.cgb_features_enabled => {
-                            self.io_registers.read(0xFF6C) | or_mask::OPRI
+                        REG_OPRI => {
+                            if self.cgb_features_enabled {
+                                self.io_registers.read(REG_OPRI) | or_mask::OPRI
+                            } else {
+                                0xFF
+                            }
                         }
                         // Undocumented FF72/FF73: plain 8-bit R/W scratch
                         // registers present on all CGB silicon (gated on being CGB
@@ -3785,6 +3795,11 @@ impl memory::Addressable for Mmio {
                         },
 
                         // CGB registers - only writable when CGB features are enabled
+                        REG_OPRI => {
+                            if self.cgb_features_enabled && self.io_registers.read(REG_BOOT_OFF) == 0 {
+                                self.io_registers.write(REG_OPRI, value & 1);
+                            }
+                        },
                         REG_KEY0 => {
                             if self.cgb_features_enabled && !self.key0_locked {
                                 // KEY0 can only be written before boot ROM finishes (when not locked)
