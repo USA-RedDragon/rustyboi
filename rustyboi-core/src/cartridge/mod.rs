@@ -1564,6 +1564,8 @@ impl Cartridge {
     /// not the raw byte at $0143. A CGB-compatible Sachen multicart (Rocman X
     /// Gold: descrambled $0143 = $80) would otherwise be forced into DMG mode
     /// and hang in its hardware-probe boot loop.
+    /// Bit 7 sends the flag to SYS; bit 2 selects DMG mode. Leave the
+    /// unmodeled mode with bit 3 set on its existing fallback path.
     fn detect_cgb_support(data: &[u8], unl_mapper: &UnlMapper) -> CgbSupport {
         let offset = match unl_mapper {
             UnlMapper::SachenMmc1 | UnlMapper::SachenMmc2 => {
@@ -1571,9 +1573,9 @@ impl Cartridge {
             }
             _ => CGB_FLAG_OFFSET,
         };
-        match data.get(offset) {
-            Some(&CGB_COMPATIBLE) => CgbSupport::Compatible,
-            Some(&CGB_ONLY) => CgbSupport::Only,
+        match data.get(offset).copied() {
+            Some(CGB_ONLY) => CgbSupport::Only,
+            Some(flag) if flag & 0x8C == CGB_COMPATIBLE => CgbSupport::Compatible,
             _ => CgbSupport::None,
         }
     }
