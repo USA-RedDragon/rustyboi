@@ -1,7 +1,7 @@
 use rustyboi_core_lib::{
     cartridge::Cartridge,
     cpu::bus::ExtBusState,
-    gb::{Hardware, GB},
+    gb::{GB, Hardware},
 };
 
 #[test]

@@ -6718,7 +6718,11 @@ mod tests {
                 cart.write(selector, 0x0E);
                 assert_eq!(cart.read(0xA000), 0xC0);
                 cart.write(selector, value);
-                let expected = if value == 0x0E { [0xC0; 2] } else { [0x42, 0x57] };
+                let expected = if value == 0x0E {
+                    [0xC0; 2]
+                } else {
+                    [0x42, 0x57]
+                };
                 assert_eq!(
                     [cart.read(0xA000), cart.read(0xBFFF)],
                     expected,
