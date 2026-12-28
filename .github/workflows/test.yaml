@@ -113,6 +113,7 @@ jobs:
           - { os: macos, arch: armv7 }
           - { os: wasm, arch: aarch64 }
           - { os: wasm, arch: armv7 }
+          - { os: linux, arch: armv7, suite: gbc_hw_tests }
         include:
           - { os: linux, arch: x86_64, runs-on: ubuntu-24.04, name: linux-x86_64 }
           - { os: linux, arch: aarch64, runs-on: ubuntu-24.04-arm, name: linux-aarch64 }
@@ -186,6 +187,74 @@ jobs:
             RB_SKIP_SETUP=1 RB_SKIP_BUILD=1 \
               make suite SUITE=${{ matrix.suite }} RB_BIN=runner/rustyboi-test-runner${{ matrix.exe }}
           fi
+
+  gbc-hw-armv7-shards:
+    name: 'gbc_hw_tests / linux / armv7 / ${{ matrix.shard }} of 4'
+    runs-on: ubuntu-24.04
+    needs: build-runner
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up qemu-user
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libc6-armhf-cross libgcc-s1-armhf-cross
+          docker run --privileged --rm tonistiigi/binfmt --install arm
+          echo "QEMU_LD_PREFIX=/usr/arm-linux-gnueabihf" >> "$GITHUB_ENV"
+      - name: Download ARMv7 runner
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: runner-linux-armv7
+          path: runner
+      - name: Cache ROM set
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gb-test-roms
+          key: roms-linux-v7.0-gambatte5a41a68c-shootout7c6ee9ba-daidcpp-magen050-ltgce015ca2-sketch02a-gbchw631e600
+      - name: Fetch ROMs
+        shell: bash
+        run: make setup
+      - name: Run public ROM shard
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          chmod +x runner/rustyboi-test-runner
+          cores=$(nproc)
+          python3 tools/gbc-hw-shards.py run --runner runner/rustyboi-test-runner \
+            --shard "$SHARD" --jobs "$((cores > 1 ? cores - 1 : 1))" \
+            --output "shards/shard-$SHARD.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gbc-hw-armv7-shard-${{ matrix.shard }}
+          path: shards/shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  gbc-hw-armv7:
+    name: 'gbc_hw_tests / linux / armv7'
+    runs-on: ubuntu-24.04
+    needs: gbc-hw-armv7-shards
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: gbc-hw-armv7-shard-*
+          path: shards
+      - name: Check all ARMv7 hardware cases
+        env:
+          SHARDS_RESULT: ${{ needs.gbc-hw-armv7-shards.result }}
+        run: |
+          python3 tools/gbc-hw-shards.py reduce shards
+          test "$SHARDS_RESULT" = success
 
   # The hardware suites gate core behaviour, but they cannot see anything that
   # is not observable to a test ROM -- decoders, savestates, the SGB border
@@ -280,13 +349,17 @@ jobs:
     name: Test success check
     if: always()
     runs-on: ubuntu-24.04
-    needs: [test, unit-tests, frontend-render]
+    needs: [test, gbc-hw-armv7, unit-tests, frontend-render]
     steps:
       - name: Check all matrix jobs succeeded
         shell: bash
         run: |
           if [ "${{ needs.test.result }}" != success ]; then
             echo "::error::One or more test jobs failed: ${{ needs.test.result }}"
+            exit 1
+          fi
+          if [ "${{ needs.gbc-hw-armv7.result }}" != success ]; then
+            echo "::error::ARMv7 hardware suite failed: ${{ needs.gbc-hw-armv7.result }}"
             exit 1
           fi
           if [ "${{ needs.unit-tests.result }}" != success ]; then

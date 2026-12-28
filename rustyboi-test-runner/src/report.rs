@@ -19,6 +19,16 @@ pub(crate) struct Summary {
     #[serde(default)]
     pub agb_failed: usize,
     pub failures: Vec<FailureRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cases: Option<Vec<CaseRecord>>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct CaseRecord {
+    pub rom: String,
+    pub mode: Mode,
+    pub oracle: String,
+    pub passed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -30,7 +40,22 @@ pub(crate) struct FailureRecord {
 }
 
 impl Summary {
+    pub(crate) fn new(report_cases: bool) -> Self {
+        Self {
+            cases: report_cases.then(Vec::new),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn record(&mut self, result: &CaseResult) {
+        if let Some(cases) = &mut self.cases {
+            cases.push(CaseRecord {
+                rom: result.case.rom_path.display().to_string(),
+                mode: result.case.mode,
+                oracle: result.case.oracle.label(),
+                passed: result.passed,
+            });
+        }
         self.total += 1;
 
         match result.case.mode {

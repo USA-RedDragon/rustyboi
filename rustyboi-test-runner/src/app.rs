@@ -63,6 +63,10 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     json: Option<PathBuf>,
 
+    /// Include the identity and verdict of every executed case in the JSON summary.
+    #[arg(long, requires = "json")]
+    json_cases: bool,
+
     /// Parallel case workers. Cases are independent (one GB instance each);
     /// results are printed/recorded in case order, so the text and JSON output
     /// are byte-identical to a sequential run. Default: cores-1. Forced to 1
@@ -211,7 +215,7 @@ fn run() -> Result<u8, String> {
 
     let mut summary = Summary {
         skipped_roms,
-        ..Summary::default()
+        ..Summary::new(args.json_cases)
     };
     let run_options = runner::RunOptions {
         frames: args.frames,
@@ -368,7 +372,7 @@ fn run_manifest(
         cases.len()
     );
 
-    let mut summary = Summary::default();
+    let mut summary = Summary::new(args.json_cases);
     let run_options = runner::RunOptions {
         frames: args.frames,
         dump_dir: args.dump_dir.clone(),
