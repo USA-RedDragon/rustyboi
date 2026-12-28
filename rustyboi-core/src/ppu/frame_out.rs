@@ -513,10 +513,17 @@ impl Ppu {
     /// Splitting the exemption by access type reconciles age oam-read (read prologue
     /// clean) with blargg oam_bug (write prologue corrupts) — the row-only function
     /// alone cannot satisfy both.
-    pub(crate) fn oam_bug_mode2_row_read(&self) -> Option<u8> {
+    /// On DMG-CPU B, the first scanline that scans OAM after LCD enable has
+    /// a second-to-third-row transition that corrupts all three rows, as
+    /// captured in SameBoy discussion #750. Retain the regular prologue rule
+    /// at all other phases and on the unspecified DMG model.
+    pub(crate) fn oam_bug_mode2_row_read(&self, dmg_cpu_b: bool) -> Option<u8> {
         let base = self.oam_bug_mode2_row()?;
-        // Mode-2 prologue: reads sample the held row-0 (accessed_oam_row < 8), clean.
-        if self.clk.line_cycle < 6 {
+        let dmg_cpu_b_startup = dmg_cpu_b
+            && self.out.frames_since_enable == 0
+            && self.clk.internal_ly_val == 1
+            && base == 2;
+        if self.clk.line_cycle < 6 && !dmg_cpu_b_startup {
             return Some(0);
         }
         Some(base)

@@ -1436,6 +1436,14 @@ impl GB {
         self.region
     }
 
+    /// Opt in to the hardware-captured LCD-startup OAM read on a DMG-CPU B.
+    /// Ignored on non-DMG hardware. Like the host region, this selection
+    /// survives reset and must be reapplied by the embedder after a state load.
+    pub fn set_dmg_cpu_b_oam_read(&mut self, enabled: bool) {
+        self.mmio
+            .set_dmg_cpu_b_oam_read(enabled && self.hardware == Hardware::DMG);
+    }
+
     /// This machine's real-time CPU clock in Hz (see [`Hardware::cpu_hz`]).
     pub fn cpu_hz(&self) -> u32 {
         self.hardware.cpu_hz(self.region)

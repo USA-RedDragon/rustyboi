@@ -816,7 +816,9 @@ impl<'a> Bus<'a> {
             return;
         }
         let row = match match kind {
-            OamBugKind::Read => self.ppu.oam_bug_mode2_row_read(),
+            OamBugKind::Read => self
+                .ppu
+                .oam_bug_mode2_row_read(self.mmio.dmg_cpu_b_oam_read()),
             OamBugKind::Write => self.ppu.oam_bug_mode2_row(),
         } {
             Some(r) => r as usize,
@@ -1025,7 +1027,8 @@ impl<'a> Bus<'a> {
             && !self.mmio.is_cgb()
             && !self.mmio.oam_dma_window_active()
         {
-            self.ppu.oam_bug_mode2_row_read()
+            self.ppu
+                .oam_bug_mode2_row_read(self.mmio.dmg_cpu_b_oam_read())
         } else {
             None
         };

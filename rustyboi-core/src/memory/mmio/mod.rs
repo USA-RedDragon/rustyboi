@@ -641,6 +641,8 @@ pub struct Mmio {
     // (see `mgb_frozen_oam_entry`) branches on it; unset for DMG/CGB/AGB/SGB.
     #[serde(default)]
     is_mgb: bool,
+    #[serde(skip, default)]
+    dmg_cpu_b_oam_read: bool,
 }
 
 impl Default for Mmio {
@@ -749,6 +751,7 @@ impl Mmio {
             is_agb: false,
             cgb_de: false,
             is_mgb: false,
+            dmg_cpu_b_oam_read: false,
         }
     }
 
@@ -779,6 +782,7 @@ impl Mmio {
         // cart-derived caches must not revert to the no-cart defaults of
         // `Self::new` (losing cart_has_clock would silently stop the RTC).
         new.cgb_features_enabled = self.cgb_features_enabled;
+        new.dmg_cpu_b_oam_read = self.dmg_cpu_b_oam_read;
         new.resync_cart_flags();
         *self = new;
     }
@@ -937,6 +941,14 @@ impl Mmio {
     /// `reseed_hardware_flags` for Hardware::MGB.
     pub(crate) fn set_mgb(&mut self, mgb: bool) {
         self.is_mgb = mgb;
+    }
+
+    pub(crate) fn set_dmg_cpu_b_oam_read(&mut self, enabled: bool) {
+        self.dmg_cpu_b_oam_read = enabled;
+    }
+
+    pub(crate) fn dmg_cpu_b_oam_read(&self) -> bool {
+        self.dmg_cpu_b_oam_read
     }
 
     /// Whether this is AGB hardware.
