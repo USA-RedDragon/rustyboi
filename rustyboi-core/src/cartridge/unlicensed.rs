@@ -1343,9 +1343,19 @@ impl Cartridge {
 
 // --- board struct + banking ---------------------------------------------
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(super) struct WisdomTree {
     pub bank: u8, // 6-bit whole-32KB latch
+}
+
+impl WisdomTree {
+    pub(super) fn claims_rom_write(addr: u16) -> bool {
+        addr <= ROM_BANK_SELECT_END
+    }
+
+    pub(super) fn write_rom(&mut self, addr: u16) {
+        self.bank = (addr & 0x3F) as u8;
+    }
 }
 
 impl Banking for WisdomTree {
@@ -1447,9 +1457,23 @@ impl Banking for NtOld {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(super) struct M161 {
     pub state: M161State,
+}
+
+impl M161 {
+    pub(super) fn claims_rom_write(addr: u16) -> bool {
+        addr <= BANKING_MODE_END
+    }
+
+    pub(super) fn write_rom(&mut self, value: Option<u8>) -> Option<()> {
+        if !self.state.mapped {
+            self.state.bank = (value? & 7) << 1;
+            self.state.mapped = true;
+        }
+        Some(())
+    }
 }
 
 impl Banking for M161 {
@@ -1662,7 +1686,7 @@ impl Default for NtState {
 /// M161 one-shot 32KB latch. `bank` is the even 16KB half of the selected 32KB
 /// pair ((data & 7) << 1); the odd half is `bank | 1`. `mapped` blocks any
 /// further latch until reset.
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(super) struct M161State {
     pub(super) bank: u8,
     pub(super) mapped: bool,

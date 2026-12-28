@@ -21,6 +21,8 @@ use zip::ZipArchive;
 
 mod header;
 mod mapper;
+mod rom_mapping;
+pub use rom_mapping::RomMapping;
 pub use self::header::{find_logo_in_boot_rom, CgbSupport, Destination};
 use self::header::*;
 mod rtc;
@@ -3396,23 +3398,19 @@ impl memory::Addressable for Cartridge {
             RAM_ENABLE_START..=BANKING_MODE_END if matches!(self.mapper, Mapper::Mbc6(_)) => {
                 self.mbc6_write(addr, value);
             }
-            // Wisdom Tree: a single '377 latch loaded from the ADDRESS lines on
-            // any $0000-$3FFF write; the data byte is ignored (bank = addr & 0x3F).
-            RAM_ENABLE_START..=ROM_BANK_SELECT_END
-                if matches!(self.mapper, Mapper::WisdomTree(_)) =>
+            _ if unlicensed::WisdomTree::claims_rom_write(addr)
+                && matches!(self.mapper, Mapper::WisdomTree(_)) =>
             {
                 if let Mapper::WisdomTree(m) = &mut self.mapper {
-                    m.bank = (addr & 0x3F) as u8;
+                    m.write_rom(addr);
                 }
             }
-            // M161: the FIRST write anywhere in the whole $0000-$7FFF ROM area
-            // latches the 32KB bank from data bits 0-2; later writes are ignored.
-            RAM_ENABLE_START..=BANKING_MODE_END if matches!(self.mapper, Mapper::M161(_)) => {
-                if let Mapper::M161(m) = &mut self.mapper
-                    && !m.state.mapped {
-                        m.state.bank = (value & 7) << 1;
-                        m.state.mapped = true;
-                    }
+            _ if unlicensed::M161::claims_rom_write(addr)
+                && matches!(self.mapper, Mapper::M161(_)) =>
+            {
+                if let Mapper::M161(m) = &mut self.mapper {
+                    let _ = m.write_rom(Some(value));
+                }
             }
             // Sintax (Vast Fame): the entire $0000-$7FFF register protocol is
             // intercepted here -- bank writes are bit-reordered, $5x1x selects
@@ -5763,6 +5761,14 @@ mod tests {
 
         let mut cart = Cartridge::from_bytes(&rom).unwrap();
         assert!(matches!(cart.get_cartridge_type(), CartridgeType::M161));
+        let initial = Cartridge::probe_rom_mapping(&rom).unwrap().unwrap();
+        assert_eq!(cart.rom_mapping(), Some(initial));
+        assert_eq!(initial.name(), "m161");
+        assert_eq!(initial.bank_count(), 16);
+        assert_eq!(initial.bank_at(0x1000), Some(0));
+        assert_eq!(initial.bank_at(0x5000), Some(1));
+        assert_eq!(initial.bank_at(0x8000), None);
+        assert_eq!(initial.after_write(0x2000, None), None);
         assert!(!cart.has_battery()); // RAM disabled + zeroed header type
 
         // Power-on (unmapped): the first 32KB pair -> 16KB banks 0 and 1.
@@ -5774,6 +5780,13 @@ mod tests {
         // First ROM write anywhere in $0000-$7FFF latches the 32KB bank from
         // data bits 0-2: value 3 -> even/odd 16KB banks 6/7.
         cart.write(0x2000, 0x03);
+        let latched = initial.after_write(0x2000, Some(0xFB)).unwrap();
+        assert_eq!(cart.rom_mapping(), Some(latched));
+        assert_eq!(latched.rom_offset(0x1000), Some(0x19000));
+        assert_eq!(latched.rom_offset(0x5000), Some(0x1D000));
+        assert_eq!(latched.after_write(0x6000, None), Some(latched));
+        let locked_zero = initial.after_write(0, Some(0)).unwrap();
+        assert_eq!(locked_zero.after_write(0, Some(7)), Some(locked_zero));
         assert_eq!(cart.read(0x1000), 6);
         assert_eq!(cart.read(0x5000), 7);
 
@@ -5804,11 +5817,22 @@ mod tests {
         assert_eq!(cart.read(0x5000), 1);
         // Bank select = ADDRESS low bits of any $0000-$3FFF write; the data
         // byte is ignored.
+        let initial = Cartridge::probe_rom_mapping(&rom).unwrap().unwrap();
+        assert_eq!(cart.rom_mapping(), Some(initial));
+        assert_eq!(initial.name(), "wisdom-tree");
         cart.write(0x0003, 0xA5);
+        let bank3 = initial.after_write(0x0003, None).unwrap();
+        assert_eq!(cart.rom_mapping(), Some(bank3));
+        assert_eq!(bank3.bank_at(0x1000), Some(6));
+        assert_eq!(bank3.bank_at(0x5000), Some(7));
         assert_eq!(cart.read(0x1000), 6); // 16KB banks 6/7 = 32KB bank 3
         assert_eq!(cart.read(0x5000), 7);
         // Out-of-range bank wraps on the wired lines (128KB = 4 x 32KB).
         cart.write(0x0005, 0x00);
+        let bank1 = bank3.after_write(0x0005, None).unwrap();
+        assert_eq!(cart.rom_mapping(), Some(bank1));
+        assert_eq!(bank1.bank_at(0x1000), Some(2));
+        assert_eq!(bank1.bank_at(0x5000), Some(3));
         assert_eq!(cart.read(0x1000), 2); // bank 5 % 4 = 1 -> 16KB banks 2/3
         assert_eq!(cart.read(0x5000), 3);
 
