@@ -1949,6 +1949,14 @@ impl GB {
         self.mmio.set_input_state(state);
     }
 
+    /// Set a zero-based controller slot. Slot zero is valid on every model;
+    /// only supplying slots 1–3 opts an SGB or SGB2 into independent routing.
+    /// A loaded savestate starts with shared routing again. Hosts using more
+    /// than one pad must supply every slot after loading and once per frame.
+    pub fn set_pad_state(&mut self, slot: u32, state: crate::input::ButtonState) -> bool {
+        self.mmio.set_pad_state(slot, state)
+    }
+
     // Breakpoint management methods
     pub fn add_breakpoint(&mut self, address: u16) {
         self.breakpoints.insert(address);

@@ -41,6 +41,8 @@ pub struct Input {
     /// `enable_sgb`); on DMG/CGB this is `None` and the JOYP path is unchanged.
     #[serde(default)]
     sgb: Option<crate::sgb::Sgb>,
+    #[serde(skip, default)]
+    additional_pads: Option<[ButtonState; 3]>,
 }
 
 enum JoypadBits {
@@ -67,6 +69,7 @@ impl Input {
             right: false,
             joyp: 0b00001111,
             sgb: None,
+            additional_pads: None,
         }
     }
 
@@ -112,7 +115,23 @@ impl Input {
         self.down = state.down;
         self.left = state.left;
         self.right = state.right;
+        self.refresh_selected()
+    }
 
+    /// Set a zero-based SGB controller slot, enabling independent pad state.
+    /// Returns None on an invalid slot, or whether a JOYP interrupt is due.
+    pub(crate) fn set_pad_state(&mut self, slot: u32, state: ButtonState) -> Option<bool> {
+        if self.sgb.is_none() && slot != 0 || slot >= 4 {
+            return None;
+        }
+        if slot != 0 {
+            self.additional_pads.get_or_insert_default()[(slot - 1) as usize] = state;
+            return Some(self.refresh_selected());
+        }
+        Some(self.set_button_state(state))
+    }
+
+    fn refresh_selected(&mut self) -> bool {
         let old_low = self.joyp & 0x0F;
         let select = self.joyp & 0b0011_0000;
         let new_low = self.low_nibble(select);
@@ -128,18 +147,31 @@ impl Input {
     /// Both groups deselected reads 1111 (or the SGB MLT_REQ player-ID
     /// nibble).
     fn low_nibble(&self, select: u8) -> u8 {
+        let pad = self.sgb.as_ref().and_then(|sgb| {
+            let slot = sgb.joypad_index().checked_sub(1)?;
+            self.additional_pads.as_ref()?.get(slot).copied()
+        }).unwrap_or(ButtonState {
+            a: self.a,
+            b: self.b,
+            select: self.select,
+            start: self.start,
+            right: self.right,
+            left: self.left,
+            up: self.up,
+            down: self.down,
+        });
         let mut low = 0b0000_1111u8;
         if select & JoypadBits::SelectButtons as u8 == 0 {
-            low &= ((!self.start as u8) << 3)
-                | ((!self.select as u8) << 2)
-                | ((!self.b as u8) << 1)
-                | (!self.a as u8);
+            low &= ((!pad.start as u8) << 3)
+                | ((!pad.select as u8) << 2)
+                | ((!pad.b as u8) << 1)
+                | (!pad.a as u8);
         }
         if select & JoypadBits::SelectDirections as u8 == 0 {
-            low &= ((!self.down as u8) << 3)
-                | ((!self.up as u8) << 2)
-                | ((!self.left as u8) << 1)
-                | (!self.right as u8);
+            low &= ((!pad.down as u8) << 3)
+                | ((!pad.up as u8) << 2)
+                | ((!pad.left as u8) << 1)
+                | (!pad.right as u8);
         }
         // SGB MLT_REQ multiplexing: when the game deselects both groups
         // (both P14/P15 high) the low nibble reports the current player

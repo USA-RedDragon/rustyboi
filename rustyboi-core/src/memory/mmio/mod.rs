@@ -2809,6 +2809,16 @@ impl Mmio {
         }
     }
 
+    pub(crate) fn set_pad_state(&mut self, slot: u32, state: crate::input::ButtonState) -> bool {
+        let Some(edge) = self.input.set_pad_state(slot, state) else {
+            return false;
+        };
+        if edge {
+            self.request_interrupt(cpu::registers::InterruptFlag::Joypad);
+        }
+        true
+    }
+
     /// Enable Super Game Boy JOYP-packet handling on the joypad. Called once
     /// from `GB::new` for Hardware::SGB/SGB2 only.
     pub(crate) fn enable_sgb(&mut self) {

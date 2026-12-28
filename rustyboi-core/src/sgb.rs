@@ -312,6 +312,11 @@ impl Sgb {
         self.players
     }
 
+    /// The active zero-based controller slot.
+    pub(crate) fn joypad_index(&self) -> usize {
+        usize::from(self.joypad_index)
+    }
+
     /// The low-nibble value the JOYP read should return for the current joypad
     /// index in MLT_REQ multiplayer mode. Real SGB returns `0x0F - index` in the
     /// low nibble: player 1 (index 0) reads 0x0F, player 2 -> 0x0E, etc. The
