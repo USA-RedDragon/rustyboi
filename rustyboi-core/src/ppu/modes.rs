@@ -882,6 +882,7 @@ impl Ppu {
                     // DMG mode: swap monochrome framebuffers
                     std::mem::swap(&mut self.out.fb_b, &mut self.out.fb_a);
                     self.out.fb_a.fill(0);
+                    mmio.service_sgb_vram_transfer(self.dmg_shade_frame());
                 }
 
                 self.out.have_frame = true;

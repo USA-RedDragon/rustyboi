@@ -1468,9 +1468,6 @@ impl GB {
 
             // Check if PPU has completed a frame
             if self.ppu.frame_ready() {
-                // SGB *_TRN commands read a 4KB block from the displayed frame
-                // during the VBlank after the command (no-op on non-SGB hardware).
-                self.mmio.service_sgb_vram_transfer(self.ppu.dmg_shade_frame());
                 return (self.presented_frame(), false);
             }
 
@@ -1504,10 +1501,6 @@ impl GB {
             }
 
             if self.ppu.frame_ready() {
-                // SGB *_TRN commands read a 4KB block from the displayed frame
-                // during the VBlank after the command. Service any pending
-                // transfer at the frame boundary (no-op on non-SGB hardware).
-                self.mmio.service_sgb_vram_transfer(self.ppu.dmg_shade_frame());
                 return Ok((self.presented_frame(), false));
             }
 
@@ -1521,11 +1514,8 @@ impl GB {
         self.presented_frame()
     }
 
-    /// Present the current picture for an external CPU, servicing SGB transfers on a completed frame.
+    /// Present the current picture for an external CPU.
     pub fn ext_take_frame(&mut self) -> Frame {
-        if self.ppu.frame_ready() {
-            self.mmio.service_sgb_vram_transfer(self.ppu.dmg_shade_frame());
-        }
         self.presented_frame()
     }
 
@@ -3247,6 +3237,115 @@ mod sgb_palette_tests {
         gb.insert(cartridge::Cartridge::from_bytes(&rom(title, old_licensee)).unwrap());
         gb.skip_bios();
         gb
+    }
+
+    /// Frame publication, not video consumption, completes a guest palette upload.
+    #[test]
+    fn sgb_upload_does_not_require_a_video_consumer() {
+        for model in [Hardware::SGB, Hardware::SGB2] {
+            let run = |render: bool| {
+                let mut bytes = rom(b"RENDERLESS", 0x33);
+                bytes[0x146] = 3;
+                let mut gb = GB::new(model);
+                gb.insert(cartridge::Cartridge::from_bytes(&bytes).unwrap());
+                gb.skip_bios();
+                let mut bus = cpu::bus::ExtBusState::default();
+                gb.ext_write(&mut bus, 0xFF40, 0);
+                gb.ext_write(&mut bus, 0xFF42, 0);
+                gb.ext_write(&mut bus, 0xFF43, 0);
+                gb.ext_write(&mut bus, 0xFF47, 0xE4);
+                for addr in 0x8000..0x8010 {
+                    gb.ext_write(&mut bus, addr, if addr == 0x8000 { 0x1F } else { 0 });
+                }
+                gb.ext_write(&mut bus, 0x9800, 0);
+                let send = |gb: &mut GB, bus: &mut cpu::bus::ExtBusState, header: u8| {
+                    gb.ext_write(bus, 0xFF00, 0);
+                    gb.ext_write(bus, 0xFF00, 0x30);
+                    let mut packet = [0u8; 16];
+                    packet[0] = header;
+                    for byte in packet {
+                        for bit in 0..8 {
+                            gb.ext_write(
+                                bus,
+                                0xFF00,
+                                if byte & (1 << bit) == 0 { 0x20 } else { 0x10 },
+                            );
+                            gb.ext_write(bus, 0xFF00, 0x30);
+                        }
+                    }
+                    gb.ext_write(bus, 0xFF00, 0x20);
+                    gb.ext_write(bus, 0xFF00, 0x30);
+                };
+                send(&mut gb, &mut bus, 0x59);
+                gb.ext_advance(70224);
+                assert!(
+                    !gb.ppu.frame_ready(),
+                    "{model:?}: no completed raster with LCD off"
+                );
+                send(&mut gb, &mut bus, 0x51);
+                let off = gb.sgb().unwrap().color_for(0, 0, 0);
+
+                gb.ext_write(&mut bus, 0xFF40, 0x91);
+                gb.ext_advance(70224);
+                assert!(gb.ppu.frame_ready(), "{model:?}: completed raster");
+                if render {
+                    gb.ext_take_frame();
+                }
+                send(&mut gb, &mut bus, 0x51);
+                let first = gb.sgb().unwrap().color_for(0, 0, 0);
+
+                gb.ext_write(&mut bus, 0xFF40, 0);
+                gb.ext_write(&mut bus, 0x8000, 0xE0);
+                gb.ext_write(&mut bus, 0x8001, 3);
+                gb.ext_write(&mut bus, 0xFF40, 0x91);
+                gb.ext_advance(70224);
+                send(&mut gb, &mut bus, 0x51);
+                let second = gb.sgb().unwrap().color_for(0, 0, 0);
+
+                send(&mut gb, &mut bus, 0x59);
+                if render {
+                    gb.ext_take_frame();
+                }
+                send(&mut gb, &mut bus, 0x51);
+                let late = gb.sgb().unwrap().color_for(0, 0, 0);
+                gb.ext_advance(70224);
+                if render {
+                    gb.ext_take_frame();
+                }
+                send(&mut gb, &mut bus, 0x51);
+                let third = gb.sgb().unwrap().color_for(0, 0, 0);
+                (off, first, second, late, third)
+            };
+            let rendered = run(true);
+            assert_ne!(
+                rendered.0,
+                Some(0x001F),
+                "{model:?}: LCD off must not publish upload"
+            );
+            assert_eq!(
+                rendered.1,
+                Some(0x001F),
+                "{model:?}: PAL_SET with video reads"
+            );
+            assert_eq!(
+                rendered.2, rendered.1,
+                "{model:?}: pending upload consumed exactly once"
+            );
+            assert_eq!(
+                rendered.3, rendered.1,
+                "{model:?}: late video read must not service a new upload"
+            );
+            assert_eq!(
+                rendered.4,
+                Some(0x03E0),
+                "{model:?}: next raster services the new upload"
+            );
+            assert_eq!(
+                run(false),
+                rendered,
+                "{model:?}: PAL_SET without video reads"
+            );
+        }
     }
 
     /// The RGB triple the presented frame uses for DMG shade 0 (the whole
