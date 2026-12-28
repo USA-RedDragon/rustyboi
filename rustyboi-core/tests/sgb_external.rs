@@ -66,6 +66,39 @@ fn external_frame_presents_uploaded_system_palette() {
     }
 }
 #[test]
+fn sgb_player_count_follows_external_requests() {
+    for model in [Hardware::SGB, Hardware::SGB2, Hardware::DMG] {
+        for allowed in [false, true] {
+            let mut gb = GB::new(model);
+            let mut rom = vec![0; 0x8000];
+            if allowed {
+                rom[0x146] = 3;
+                rom[0x14b] = 0x33;
+            }
+            gb.insert(Cartridge::from_bytes(&rom).unwrap());
+            gb.skip_bios();
+            let mut bus = ExtBusState::default();
+            assert_eq!(gb.sgb_player_count(), 1);
+            for (param, players) in [(1, 2), (3, 4), (2, 3), (0, 1)] {
+                packet(&mut gb, &mut bus, 0x11, param);
+                let dot = gb.ext_now();
+                let expected = if allowed && model != Hardware::DMG {
+                    players
+                } else {
+                    1
+                };
+                assert_eq!(
+                    gb.sgb_player_count(),
+                    expected,
+                    "{model:?}, MLT_REQ {param}"
+                );
+                assert_eq!(gb.ext_now(), dot, "host query changed the clock");
+            }
+        }
+    }
+}
+
+#[test]
 fn sgb_controller_input_is_independent_when_requested() {
     for model in [Hardware::SGB, Hardware::SGB2] {
         let mut gb = GB::new(model);

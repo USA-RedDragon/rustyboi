@@ -304,10 +304,8 @@ impl Sgb {
         self.sound
     }
 
-    /// Number of players currently selected by MLT_REQ (1/2/3-glitch/4).
-    /// `cfg(test)` for the same reason as [`Sgb::sound`]: the MLT_REQ decode
-    /// tests are its only readers.
-    #[cfg(test)]
+    /// Number of players currently selected by MLT_REQ (1, 2, 4, or the
+    /// hardware's special 3-player mode).
     pub(crate) fn players(&self) -> u8 {
         self.players
     }

@@ -1525,6 +1525,12 @@ impl GB {
         self.mmio.sgb()
     }
 
+    /// Player count requested by the game through MLT_REQ, or one on
+    /// other hardware. Reading it does not touch JOYP or the guest clock.
+    pub fn sgb_player_count(&self) -> u8 {
+        self.sgb().map_or(1, |sgb| sgb.players())
+    }
+
     /// Full 256x224 Super Game Boy output (RGB888): the game's transferred
     /// border composited around the (masked, colorized) GB screen at
     /// (48, 40). None on non-SGB hardware or before the game transfers a
