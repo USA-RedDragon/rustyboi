@@ -74,6 +74,36 @@ impl IrLink {
     }
 }
 
+/// The physical infrared endpoint to which a scripted peer is attached.
+#[derive(Clone, Copy)]
+pub enum IrPort {
+    /// The handheld's RP register.
+    Handheld,
+    /// The infrared transceiver on a HuC1 or HuC3 cartridge.
+    Cartridge,
+}
+
+/// One test-controlled end of a digital infrared channel.
+pub struct ScriptedIrPeer(pub(crate) IrLink);
+
+impl ScriptedIrPeer {
+    /// Set the light seen by the attached endpoint.
+    pub fn set_emitter(&self, lit: bool) {
+        self.0.publish(lit);
+    }
+
+    /// Observe the attached endpoint's emitter.
+    pub fn emitter(&self) -> bool {
+        self.0.peer_lit()
+    }
+}
+
+impl Drop for ScriptedIrPeer {
+    fn drop(&mut self) {
+        self.set_emitter(false);
+    }
+}
+
 impl Clone for IrLink {
     fn clone(&self) -> Self {
         // Sever: a cloned instance gets a fresh, partnerless channel.

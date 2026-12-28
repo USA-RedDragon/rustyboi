@@ -1356,6 +1356,8 @@ pub struct Cartridge {
     // reads). `serde(skip)` deserializes to None = recompute.
     #[serde(skip, default)]
     rom_bank_cache: Cell<Option<(usize, usize)>>,
+    #[serde(skip, default)]
+    ir_device: crate::ir::IrDevice,
     // Cached decode of (`unl_mapper`, `cartridge_type`) -> CartridgeType, which
     // every external-RAM access derived two or three times over (the mapper
     // match, then again inside `get_ram_bank`, then `is_mbc30` on MBC3). Both
@@ -1512,6 +1514,7 @@ impl Clone for Cartridge {
         Cartridge {
             rom_data: self.rom_data.clone(),
             rom_bank_cache: self.rom_bank_cache.clone(),
+            ir_device: crate::ir::IrDevice::Disconnected,
             cartridge_type_cache: self.cartridge_type_cache.clone(),
             ram_data: self.ram_data.clone(),
             cartridge_type: self.cartridge_type,
@@ -1542,6 +1545,18 @@ impl Clone for Cartridge {
 }
 
 impl Cartridge {
+    pub(crate) fn attach_ir(&mut self, link: crate::ir::IrLink) -> Option<()> {
+        let lit = match &self.mapper {
+            Mapper::HuC1(m) => m.state.ir_led,
+            Mapper::HuC3(_) => false,
+            _ => return None,
+        };
+        self.ir_device.set_emitter(false);
+        self.ir_device = crate::ir::IrDevice::Link(link);
+        self.ir_device.set_emitter(lit);
+        Some(())
+    }
+
     /// Detect CGB support from cartridge header byte 0x0143. Sachen MMC1/MMC2
     /// carts scramble the whole $0100-$01FF header page (the CPU reads it back
     /// through the mapper's RA0<-A6/RA1<-A4/RA4<-A1/RA6<-A0 bit-swap), so the
@@ -1834,6 +1849,7 @@ impl Cartridge {
         Cartridge {
             rom_data,
             rom_bank_cache: Cell::new(None),
+            ir_device: crate::ir::IrDevice::Disconnected,
             cartridge_type_cache: Cell::new(None),
             ram_data,
             cartridge_type,
@@ -3309,10 +3325,7 @@ impl memory::Addressable for Cartridge {
                     }
                     Mapper::HuC1(m) => {
                         if m.state.ir_mode {
-                            // IR receiver: 0xC1 = light seen, 0xC0 = no light
-                            // (Pan Docs HuC1). No IR transport is modeled, so
-                            // this always reads the documented idle 0xC0.
-                            0xC0
+                            0xC0 | u8::from(self.ir_device.receiving(false))
                         } else if let Some(offset) = self.banked_ram_offset(addr) {
                             // RAM is always enabled (no MBC1-style gate).
                             self.ram_data[offset]
@@ -3364,10 +3377,7 @@ impl memory::Addressable for Cartridge {
                             // are not specified; 0 matches observed software
                             // expectations.
                             0xD => 0x01,
-                            // IR receiver stub: 0xC0 = no light seen (same
-                            // idle value as HuC-1's IR register). Full IR
-                            // link emulation is out of scope.
-                            0xE => 0xC0,
+                            0xE => 0xC0 | u8::from(self.ir_device.receiving(false)),
                             // 0xB is the write-only command mailbox; other
                             // select values are unmapped. Reads are open bus.
                             _ => 0xFF,
@@ -3896,7 +3906,7 @@ impl memory::Addressable for Cartridge {
                     },
                     Ext::HuC1(ir) => {
                         if ir {
-                            // IR transmitter: bit 0 drives the LED (latched, unobserved).
+                            self.ir_device.set_emitter(value & 1 != 0);
                             if let Mapper::HuC1(m) = &mut self.mapper {
                                 m.state.ir_led = value & 0x01 != 0;
                             }
@@ -3930,6 +3940,7 @@ impl memory::Addressable for Cartridge {
                         }
                         // Semaphore: bit 0 clear requests the MCU execute the command.
                         0xD if value & 0x01 == 0 => self.huc3_execute_command(),
+                        0xE => self.ir_device.set_emitter(value & 1 != 0),
                         _ => {}
                     },
                     // TAMA5's register-file protocol (the board's only write

@@ -1651,6 +1651,21 @@ impl GB {
         self.mmio.link_attached()
     }
 
+    /// Attach a deterministic, externally controlled infrared peer.
+    pub fn attach_scripted_ir(&mut self, port: crate::ir::IrPort) -> Option<crate::ir::ScriptedIrPeer> {
+        let (local, peer) = crate::ir::IrLink::pair();
+        match port {
+            crate::ir::IrPort::Handheld => {
+                if !self.mmio.is_cgb_features_enabled() || self.hardware.is_agb() {
+                    return None;
+                }
+                self.mmio.attach_ir(local);
+            }
+            crate::ir::IrPort::Cartridge => self.cartridge_mut()?.attach_ir(local)?,
+        }
+        Some(crate::ir::ScriptedIrPeer(peer))
+    }
+
     /// Unplug the link-port device (back to a disconnected cable).
     pub fn detach_serial_device(&mut self) {
         self.mmio.detach_serial_device();
