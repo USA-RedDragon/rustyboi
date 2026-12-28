@@ -54,6 +54,10 @@ impl Cartridge {
             return UnlMapper::M161;
         }
 
+        if super::ems::detected(data) {
+            return UnlMapper::Ems;
+        }
+
         let logo_sum = |base: usize, scrambled: bool| -> u32 {
             (0..0x30)
                 .map(|i| {

@@ -1,5 +1,6 @@
 //! ROM mapper snapshots for clients that need to explore write paths without a bus.
 
+use super::ems::Ems;
 use super::mapper::{Banking, Geom, Mapper};
 use super::mmm01::{Layout, Mmm01};
 use super::unlicensed::{M161, WisdomTree};
@@ -18,6 +19,7 @@ enum Board {
     M161(M161),
     WisdomTree(WisdomTree),
     Mmm01(Mmm01),
+    Ems(Ems),
 }
 
 impl RomMapping {
@@ -26,6 +28,7 @@ impl RomMapping {
             Mapper::M161(m) => Board::M161(*m),
             Mapper::WisdomTree(m) => Board::WisdomTree(*m),
             Mapper::Mmm01(m) => Board::Mmm01(*m),
+            Mapper::Ems(m) => Board::Ems(*m),
             _ => return None,
         };
         Some(Self { board, banks })
@@ -37,6 +40,7 @@ impl RomMapping {
             Board::M161(_) => "m161",
             Board::WisdomTree(_) => "wisdom-tree",
             Board::Mmm01(_) => "mmm01",
+            Board::Ems(_) => "ems",
         }
     }
 
@@ -55,6 +59,7 @@ impl RomMapping {
             Board::M161(m) => m,
             Board::WisdomTree(m) => m,
             Board::Mmm01(m) => m,
+            Board::Ems(m) => m,
         };
         match addr {
             0x0000..=0x3FFF => Some(board.rom_bank0(geometry)),
@@ -77,6 +82,9 @@ impl RomMapping {
             }
             Board::WisdomTree(m) if WisdomTree::claims_rom_write(addr) => m.write_rom(addr),
             Board::Mmm01(m) if addr < 0x8000 => m.write(addr, data?),
+            Board::Ems(m) => {
+                m.write(addr, data)?;
+            }
             _ => {}
         }
         Some(self)
@@ -100,7 +108,10 @@ impl Cartridge {
             return Ok(RomMapping::new(&mapper, data.len() / 0x4000));
         }
         let unl = Self::detect_unl_mapper(data);
-        if !matches!(unl, super::UnlMapper::M161 | super::UnlMapper::WisdomTree) {
+        if !matches!(
+            unl,
+            super::UnlMapper::M161 | super::UnlMapper::WisdomTree | super::UnlMapper::Ems
+        ) {
             return Ok(None);
         }
         let mapper = Mapper::from_header(&unl, kind, false, banks, 0);

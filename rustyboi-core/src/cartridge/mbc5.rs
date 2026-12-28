@@ -17,15 +17,13 @@ pub(super) struct Mbc5 {
 
 impl Banking for Mbc5 {
     fn rom_bankn(&self, g: Geom) -> usize {
-        let bank =
-            (self.regs.rom_bank_low as usize) | ((self.regs.rom_bank_high as usize & 0x01) << 8);
-        bank % g.rom_banks
+        self.regs.rom_bank() % g.rom_banks
     }
     fn rom_bank0(&self, _g: Geom) -> usize {
         0
     }
     fn ram_bank(&self, g: Geom) -> usize {
-        (self.regs.ram_bank & 0x0F) as usize % g.ram_banks.max(1)
+        self.regs.ram_bank(g)
     }
 }
 
@@ -33,11 +31,29 @@ impl Banking for Mbc5 {
 // --- state ---------------------------------------------------------------
 
 /// MBC5 bank registers.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(super) struct Mbc5State {
     pub(super) rom_bank_low: u8,  // Lower 8 bits of ROM bank (0x2000-0x2FFF)
     pub(super) rom_bank_high: u8, // Upper 1 bit of ROM bank (0x3000-0x3FFF) - only bit 0 used
     pub(super) ram_bank: u8,      // RAM bank select (0x4000-0x5FFF) - 4 bits used (0x00-0x0F)
+}
+
+impl Mbc5State {
+    pub(super) fn rom_bank(&self) -> usize {
+        usize::from(self.rom_bank_low) | (usize::from(self.rom_bank_high & 1) << 8)
+    }
+
+    pub(super) fn ram_bank(&self, g: Geom) -> usize {
+        usize::from(self.ram_bank & 0x0F) % g.ram_banks.max(1)
+    }
+
+    pub(super) fn write_rom(&mut self, addr: u16, value: u8) {
+        if addr < 0x3000 {
+            self.rom_bank_low = value;
+        } else {
+            self.rom_bank_high = value & 1;
+        }
+    }
 }
 
 impl Default for Mbc5State {

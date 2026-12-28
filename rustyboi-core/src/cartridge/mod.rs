@@ -20,6 +20,7 @@ use std::sync::Arc;
 use zip::ZipArchive;
 
 mod header;
+mod ems;
 mod mapper;
 mod mmm01;
 use mmm01::{MMM01, MMM01_RAM_BATTERY};
@@ -874,6 +875,8 @@ pub enum UnlMapper {
     /// The one bit of board state (`prot_open`) rides in the variant payload so no
     /// other cart's bincode savestate layout shifts.
     Chongwu(ChongwuState),
+    /// EMS multicart address mask and configuration latch.
+    Ems,
 }
 
 impl UnlMapper {
@@ -888,6 +891,7 @@ impl UnlMapper {
     pub fn label(&self) -> Option<&'static str> {
         Some(match self {
             UnlMapper::None => return None,
+            UnlMapper::Ems => "EMS",
             UnlMapper::WisdomTree => "Wisdom Tree",
             UnlMapper::Rocket => "Rocket Games",
             UnlMapper::SachenMmc1 => "Sachen MMC1",
@@ -1312,6 +1316,7 @@ pub(crate) enum CartridgeType {
     /// chip (implies RAM+BATTERY). Only "Net de Get - Minigame @ 100" uses it.
     MBC6,
     MMM01 { battery: bool },
+    Ems,
     MBC7,
     HuC1,
     HuC3,
@@ -2015,6 +2020,7 @@ impl Cartridge {
                 return CartridgeType::MBC5 { ram: true, battery: true, rumble: false }
             }
             UnlMapper::M161 => return CartridgeType::M161,
+            UnlMapper::Ems => return CartridgeType::Ems,
             // VF001 is electrically a normal MBC5+RAM+BATTERY (header $1B is
             // truthful); only the $6000-$7FFF write / $A000-$BFFF read
             // intercepts differ, so fall through to the header type.
@@ -2189,6 +2195,7 @@ impl Cartridge {
             Mapper::Mbc5(m) => m.ram_enabled,
             Mapper::Mbc6(m) => m.state.ram_enabled,
             Mapper::Mmm01(m) => m.ram_enabled,
+            Mapper::Ems(m) => m.ram_enabled,
             Mapper::Mbc7(m) => m.ram_enabled,
             Mapper::Camera(m) => m.ram_enabled,
             Mapper::NtOld(m) => m.ram_enabled,
@@ -2472,7 +2479,8 @@ impl Cartridge {
             | CartridgeType::HuC1
             | CartridgeType::HuC3
             | CartridgeType::PocketCamera
-            | CartridgeType::Tama5 => true,
+            | CartridgeType::Tama5
+            | CartridgeType::Ems => true,
             // No known cart on these unlicensed boards has battery-backed RAM.
             CartridgeType::WisdomTree
             | CartridgeType::Rocket
@@ -2553,6 +2561,7 @@ impl Cartridge {
             MBC6 => "MBC6+RAM+Battery+Flash",
             MMM01 { battery: true } => "MMM01+RAM+Battery",
             MMM01 { battery: false } => "MMM01",
+            Ems => "EMS",
             MBC7 => "MBC7+Sensor+Rumble+RAM+Battery",
             HuC1 => "HuC1+RAM+Battery",
             HuC3 => "HuC3+RTC+RAM+Battery",
@@ -3194,6 +3203,9 @@ impl memory::Addressable for Cartridge {
                             0xFF
                         }
                     }
+                    Mapper::Ems(m) if m.ram_enabled => self
+                        .banked_ram_offset(addr)
+                        .map_or(0xFF, |offset| self.ram_data[offset]),
                     Mapper::Mmm01(m) if m.ram_enabled => self
                         .banked_ram_offset(addr)
                         .map_or(0xFF, |offset| self.ram_data[offset]),
@@ -3406,11 +3418,18 @@ impl memory::Addressable for Cartridge {
         // Any write can change bank-register state; drop the ROM-base cache
         // unconditionally (recomputing once per write is trivial next read).
         self.rom_bank_cache.set(None);
-        if addr < 0x8000
-            && let Mapper::Mmm01(m) = &mut self.mapper
-        {
-            m.write(addr, value);
-            return;
+        if addr < 0x8000 {
+            match &mut self.mapper {
+                Mapper::Mmm01(m) => {
+                    m.write(addr, value);
+                    return;
+                }
+                Mapper::Ems(m) => {
+                    let _ = m.write(addr, Some(value));
+                    return;
+                }
+                _ => {}
+            }
         }
         match addr {
             // MBC2 register block (0x0000-0x3FFF). MBC2 has a SINGLE register
@@ -3570,13 +3589,7 @@ impl memory::Addressable for Cartridge {
                 Mapper::Mbc1(m) => m.rom_bank_low = (value & 0x1F).max(1), // 5 bits, min 1
                 // 7/8 bits, min 1; stored raw, get_rom_bank applies the wired width.
                 Mapper::Mbc3(m) => m.rom_bank_low = value.max(1),
-                Mapper::Mbc5(m) => {
-                    if addr <= 0x2FFF {
-                        m.regs.rom_bank_low = value; // low 8 bits; bank 0 allowed
-                    } else {
-                        m.regs.rom_bank_high = value & 0x01; // upper 1 bit
-                    }
-                }
+                Mapper::Mbc5(m) => m.regs.write_rom(addr, value),
                 Mapper::Vf001(m) => {
                     if addr <= 0x2FFF {
                         m.regs.rom_bank_low = value;
@@ -3809,6 +3822,7 @@ impl memory::Addressable for Cartridge {
                     Mapper::Mbc3(m) => Ext::Mbc3Rtc(m.ram_enabled && m.timer, m.ram_bank),
                     Mapper::Mbc5(m) => Ext::Banked(m.has_ram && m.ram_enabled),
                     Mapper::Mmm01(m) => Ext::Banked(m.ram_enabled),
+                    Mapper::Ems(m) => Ext::Banked(m.ram_enabled),
                     Mapper::Vf001(m) => Ext::Banked(m.ram_enabled),
                     Mapper::LiCheng(m) => Ext::Banked(m.ram_enabled),
                     Mapper::Bbd(m) => Ext::Banked(m.ram_enabled),

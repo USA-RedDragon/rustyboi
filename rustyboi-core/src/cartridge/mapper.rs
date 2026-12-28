@@ -10,6 +10,7 @@
 //! module carries only banking + register state.
 
 use super::camera::CameraState;
+use super::ems::Ems;
 use super::huc1::HuC1State;
 use super::huc3::HuC3State;
 use super::mbc5::Mbc5State;
@@ -142,6 +143,7 @@ pub(super) enum Mapper {
     // discriminant, so inserting anywhere above re-numbers every board.
     Mbc6(Mbc6),
     Mmm01(Mmm01),
+    Ems(Ems),
 }
 
 impl Banking for Mapper {
@@ -183,6 +185,7 @@ impl Mapper {
         };
         match unl {
             UnlMapper::None => {}
+            UnlMapper::Ems => return Mapper::Ems(Ems::default()),
             UnlMapper::WisdomTree => return Mapper::WisdomTree(WisdomTree { bank: 0 }),
             UnlMapper::Rocket => return Mapper::Rocket(Rocket { state: RocketState::default() }),
             UnlMapper::SachenMmc1 => {
@@ -388,6 +391,7 @@ impl Mapper {
             Mapper::Tama5(m) => f(m),
             Mapper::Mbc6(m) => f(m),
             Mapper::Mmm01(m) => f(m),
+            Mapper::Ems(m) => f(m),
         }
     }
 }
