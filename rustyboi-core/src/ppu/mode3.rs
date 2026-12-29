@@ -1265,6 +1265,25 @@ impl Ppu {
 
     #[inline(always)]
     pub(in crate::ppu) fn step_mode3_dot(&mut self, mmio: &mut mmio::Mmio, fast: bool) {
+        self.advance_pixel_pipeline(mmio, fast);
+        if self.state == State::PixelTransfer
+            && self.m0.mode0_reported_this_line
+            && mmio.is_cgb_features_enabled()
+            && !self.objs.sprites_on_line.is_empty()
+            && !(self.win.window_started_this_line || self.win.win_weoff_deferred_tail)
+        {
+            for _ in 0..456 {
+                self.advance_pixel_pipeline(mmio, fast);
+                if self.state == State::HBlank {
+                    return;
+                }
+            }
+            self.clk.fast_dots_left = 0;
+            self.state = State::HBlank;
+        }
+    }
+
+    fn advance_pixel_pipeline(&mut self, mmio: &mut mmio::Mmio, fast: bool) {
         // Shift the DMG WE per-dot visibility history (see we_dot_hist).
         self.win.we_dot_hist = [
             self.lcdc_has(LCDCFlags::WindowDisplayEnable),

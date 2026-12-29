@@ -11,8 +11,9 @@ fn write(gb: &mut GB, address: u16, value: u8) {
     gb.ext_end(&mut bus, 4);
 }
 
-fn capture(model: Hardware, x: u8, free: bool) -> (Vec<u8>, Vec<(u64, u8, u8)>) {
+fn setup(model: Hardware, x: u8, free: bool) -> GB {
     let mut rom = vec![0; 0x8000];
+    rom[0x100] = 0x76;
     rom[0x143] = 0x80;
     let mut gb = GB::new(model);
     gb.insert(Cartridge::from_bytes(&rom).unwrap());
@@ -63,6 +64,50 @@ fn capture(model: Hardware, x: u8, free: bool) -> (Vec<u8>, Vec<(u64, u8, u8)>) 
         }
     }
     write(&mut gb, 0xff40, 0x93);
+    gb
+}
+
+fn halt_wake(model: Hardware, lcdc: bool) -> u64 {
+    let mut gb = setup(model, 168, false);
+    for _ in 0..70224 {
+        gb.ext_advance(1);
+        if gb.read_memory(0xff44) == 24 && gb.read_memory(0xff41) & 3 == 0 {
+            break;
+        }
+    }
+    assert_eq!(gb.read_memory(0xff44), 24);
+    assert_eq!(gb.read_memory(0xff41) & 3, 0);
+    if lcdc {
+        write(&mut gb, 0xff40, 0x93);
+    } else {
+        write(&mut gb, 0xff42, 0);
+    }
+    write(&mut gb, 0xff45, 26);
+    write(&mut gb, 0xff41, 0x40);
+    write(&mut gb, 0xff0f, 0);
+    write(&mut gb, 0xffff, 2);
+    let mut bus = ExtBusState::default();
+    assert_eq!(gb.ext_begin(&mut bus), Some(0x76));
+    assert!(gb.ext_control(&mut bus, 0x76).is_some());
+    for _ in 0..456 {
+        if let Some(op) = gb.ext_begin(&mut bus) {
+            assert_eq!(op, 0);
+            assert_eq!(gb.read_memory(0xff44), 26);
+            return gb.ext_now();
+        }
+    }
+    panic!("LYC did not wake HALT");
+}
+
+#[test]
+fn hblank_lcdc_write_preserves_halt_wake() {
+    let wakes = [Hardware::CGB, Hardware::CGBE, Hardware::AGB]
+        .map(|model| (halt_wake(model, true), halt_wake(model, false)));
+    assert!(wakes.iter().all(|(a, b)| a == b), "wake clocks {wakes:?}");
+}
+
+fn capture(model: Hardware, x: u8, free: bool) -> (Vec<u8>, Vec<(u64, u8, u8)>) {
+    let mut gb = setup(model, x, free);
     let start = gb.ext_now();
     let mut modes = Vec::new();
     let mut frame = None;
@@ -73,6 +118,11 @@ fn capture(model: Hardware, x: u8, free: bool) -> (Vec<u8>, Vec<(u64, u8, u8)>) 
         let ly = gb.read_memory(0xff44);
         let stat = gb.read_memory(0xff41) & 3;
         if prior != Some((ly, stat)) && (24..32).contains(&ly) {
+            if stat == 0 {
+                let ppu = gb.get_ppu_debug_info().0;
+                assert_eq!(*ppu.get_state(), rustyboi_core_lib::ppu::State::HBlank);
+                assert_eq!(ppu.get_x(), 160);
+            }
             modes.push((gb.ext_now() - start, ly, stat));
         }
         prior = Some((ly, stat));
