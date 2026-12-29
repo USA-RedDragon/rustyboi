@@ -24,6 +24,7 @@ cli = ["dep:clap"]
 # regen run RELEASE, where `debug_assert!` is compiled out; WP5 runs one
 # >9-emulated-minute audited sweep crossing the 0x6000_0000 epoch fold.
 synth-audit = []
+authored-boot-fixture = []
 
 # ROM-in-zip loading and bincode savestates. On by default; an embedder that
 # drives the core from its own CPU (see `GB::ext_begin`) can drop both deps.

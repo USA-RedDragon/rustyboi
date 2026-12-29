@@ -1168,6 +1168,14 @@ impl Mmio {
         Ok(())
     }
 
+    #[cfg(feature = "authored-boot-fixture")]
+    pub(crate) fn install_authored_boot_fixture(&mut self, page: &[u8; 256], color: bool) {
+        let mut image = vec![0; if color { CGB_BIOS_SIZE } else { BIOS_SIZE }];
+        image[..page.len()].copy_from_slice(page);
+        self.bios = Some(image);
+        self.passive_pages_valid = false;
+    }
+
     /// Hand the Rocket-Games mapper the Nintendo logo from the loaded boot ROM
     /// so its locked-CGB phase can satisfy a running boot ROM's logo check
     /// without any logo bytes being embedded in rustyboi.

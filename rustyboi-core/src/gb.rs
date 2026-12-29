@@ -1076,6 +1076,14 @@ impl GB {
         Ok(())
     }
 
+    /// Installs a source-authored, zero-filled boot-bus fixture with a low ROM page.
+    /// Only the firmware-free test build exposes this; it is not a firmware loader.
+    #[cfg(feature = "authored-boot-fixture")]
+    pub fn install_authored_boot_fixture(&mut self, page: &[u8; 256]) {
+        self.mmio
+            .install_authored_boot_fixture(page, self.hardware.is_cgb_like());
+    }
+
     /// Run the REAL boot ROM from power-on (PC=0x0000) until it hands off to the
     /// cartridge. Mirrors a hardware-faithful testrunner, which executes the
     /// boot ROM before every test instead of seeding a synthetic post-boot state.
