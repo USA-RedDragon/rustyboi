@@ -506,6 +506,11 @@ impl GB {
 
     pub fn skip_bios(&mut self) {
         self.skip_bios = true;
+        if self.mmio.has_bios() {
+            self.mmio.clear_pending_boot_mode();
+            let cgb_enabled = self.should_enable_cgb_features();
+            self.mmio.set_cgb_features_enabled(cgb_enabled);
+        }
         self.cpu.registers.pc = 0x0100;
         self.cpu.registers.sp = 0xFFFE;
 
@@ -1038,9 +1043,10 @@ impl GB {
         self.mmio.insert_cartridge(cartridge);
         self.mmio.set_sgb_unlocked(sgb_unlocked);
 
-        // Update CGB features enablement based on hardware and cartridge compatibility
-        let cgb_enabled = self.should_enable_cgb_features();
-        self.mmio.set_cgb_features_enabled(cgb_enabled);
+        if self.skip_bios || !self.mmio.boot_mode_latched() {
+            let cgb_enabled = self.should_enable_cgb_features();
+            self.mmio.set_cgb_features_enabled(cgb_enabled);
+        }
 
         compatibility
     }
@@ -1101,11 +1107,9 @@ impl GB {
     /// actual support (the boot ROM has already latched KEY0 DMG-compat).
     #[cfg(feature = "interpreter")]
     pub fn run_boot_rom(&mut self) -> usize {
-        if !self.has_bios() {
+        if !self.mmio.bios_mapped() {
             return 0;
         }
-        // Real power-on register/PC state. SM83::new already zeroes everything
-        // and PC=0; be explicit so this works even if a skip path ran before.
         self.cpu.registers = registers::Registers::new();
         self.cpu.registers.pc = 0x0000;
         self.cpu.registers.sp = 0x0000;
@@ -1150,9 +1154,7 @@ impl GB {
         }
 
         if cgb {
-            // Reconcile CGB feature state to the cart now that boot has latched
-            // KEY0 DMG-compat. (DMG carts on a CGB run with features off.)
-            let cgb_enabled = self.should_enable_cgb_features();
+            let cgb_enabled = self.should_enable_cgb_features() && self.mmio.is_cgb_features_enabled();
             self.mmio.set_cgb_features_enabled(cgb_enabled);
         }
         steps
@@ -1968,6 +1970,8 @@ impl GB {
         self.cpu.reset();
         if self.skip_bios {
             self.skip_bios();
+        } else if self.mmio.has_bios() && self.hardware.is_cgb_like() {
+            self.mmio.set_cgb_features_enabled(true);
         }
     }
 

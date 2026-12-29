@@ -224,6 +224,8 @@ pub const REG_DMA: u16 = 0xFF46; // DMA Transfer and Start Address
 
 // CGB-specific registers
 pub(crate) const REG_KEY0: u16 = 0xFF4C;  // CGB CPU mode select (DMG compatibility)
+const KEY0_DMG_SELECT: u8 = 0x04;
+const KEY0_MODE_MASK: u8 = 0x0C;
 pub(crate) const REG_KEY1: u16 = 0xFF4D;  // CGB Prepare speed switch
 pub const REG_VBK: u16 = 0xFF4F;   // VRAM Bank select
 pub(crate) const REG_HDMA1: u16 = 0xFF51; // HDMA Source High
@@ -252,7 +254,7 @@ mod or_mask {
     pub(super) const TAC: u8 = 0xF8; // FF07: bits 3-7 unused
     pub(super) const IF: u8 = 0xE0; // FF0F: bits 5-7 unused
     pub(super) const STAT: u8 = 0x80; // FF41: bit 7 unused
-    pub(super) const KEY0: u8 = 0xFE; // FF4C: only bit 0 (DMG-compat select)
+    pub(super) const KEY0: u8 = 0xFE;
     pub(super) const KEY1: u8 = 0x7E; // FF4D: bit 7 = speed, bit 0 = armed
     pub(super) const VBK: u8 = 0xFE; // FF4F: only bit 0 (VRAM bank)
     pub(super) const BCPS: u8 = 0x40; // FF68: bit 6 unused
@@ -449,7 +451,7 @@ pub struct Mmio {
 
     // CGB speed switching state
     key0_locked: bool,      // Whether KEY0 register is locked (after boot ROM finishes)
-    key0_dmg_mode: bool,    // DMG compatibility mode (KEY0 bit 0)
+    key0_dmg_mode: bool,
     key1_current_speed: bool, // Current speed mode (KEY1 bit 7): false=normal, true=double
     pub(in crate::memory) key1_switch_armed: bool,  // Speed switch armed (KEY1 bit 0)
 
@@ -1244,6 +1246,17 @@ impl Mmio {
     /// loaded). After the boot ROM writes FF50 the overlay is gone.
     pub(crate) fn bios_mapped(&self) -> bool {
         self.bios.is_some() && self.io_registers.read(REG_BOOT_OFF) == 0
+    }
+
+    /// The loaded boot program handed off and locked its CGB mode.
+    pub(crate) fn boot_mode_latched(&self) -> bool {
+        self.bios.is_some() && self.key0_locked
+    }
+
+    /// An explicit HLE boot ignores any selector left by a pending real boot.
+    pub(crate) fn clear_pending_boot_mode(&mut self) {
+        self.io_registers.write(REG_KEY0, 0);
+        self.key0_dmg_mode = false;
     }
 
     /// Resolve a low-memory read through the boot-ROM overlay.
@@ -3501,7 +3514,8 @@ impl memory::Addressable for Mmio {
                         // reads it (bank locked at 0, so 0xFE). mooneye boot_hwio-C.
                         REG_VBK => {
                             if self.is_cgb() {
-                                self.vram_bank | or_mask::VBK
+                                let bank = if self.cgb_features_enabled { self.vram_bank } else { 0 };
+                                bank | or_mask::VBK
                             } else {
                                 0xFF // DMG hardware returns 0xFF for CGB registers
                             }
@@ -3797,6 +3811,11 @@ impl memory::Addressable for Mmio {
                                 // When boot ROM is disabled, lock the KEY0 register
                                 if self.cgb_features_enabled && value != 0 {
                                     self.key0_locked = true;
+                                    if self.bios.is_some()
+                                        && self.io_registers.read(REG_KEY0) == KEY0_DMG_SELECT
+                                    {
+                                        self.set_cgb_features_enabled(false);
+                                    }
                                 }
                                 self.io_registers.write(addr, value);
                             }
@@ -3811,7 +3830,9 @@ impl memory::Addressable for Mmio {
                         REG_KEY0 => {
                             if self.cgb_features_enabled && !self.key0_locked {
                                 // KEY0 can only be written before boot ROM finishes (when not locked)
-                                self.key0_dmg_mode = (value & 0x01) != 0;
+                                let mode = value & KEY0_MODE_MASK;
+                                self.io_registers.write(REG_KEY0, mode);
+                                self.key0_dmg_mode = mode == KEY0_DMG_SELECT;
                             }
                             // Writes ignored if not CGB, or if KEY0 is locked
                         },
@@ -4036,6 +4057,45 @@ mod sgb_border_palette_tests {
         assert!(layers.overlay.is_none(), "no in-window pixel, no overlay");
         assert_eq!(&layers.ring[..3], &rgb(pals[4 * 16 + 5]), "ring keeps the pixel");
         assert_eq!(layers.ring[3], 0xFF);
+    }
+}
+
+#[cfg(test)]
+mod key0_mode_tests {
+    use super::*;
+
+    fn color_boot() -> Mmio {
+        let mut mmio = Mmio::new();
+        mmio.set_serial_cgb(true);
+        mmio.set_cgb_features_enabled(true);
+        mmio.bios = Some(vec![0; CGB_BIOS_SIZE]);
+        mmio
+    }
+
+    #[test]
+    fn key0_native_latch_ignores_writes_until_reset() {
+        let mut mmio = color_boot();
+        mmio.write(REG_KEY0, 0x04);
+        mmio.write(REG_BOOT_OFF, 0);
+        assert_eq!(mmio.io_registers.read(REG_KEY0), 0x04);
+        mmio.write(REG_KEY0, 0x80);
+        mmio.write(REG_BOOT_OFF, 0x11);
+        assert!(mmio.boot_mode_latched());
+        assert!(mmio.is_cgb_features_enabled());
+        mmio.write(REG_KEY0, 0x04);
+        assert_eq!(mmio.io_registers.read(REG_KEY0), 0);
+        mmio.reset();
+        assert!(!mmio.boot_mode_latched());
+        assert!(mmio.bios_mapped());
+    }
+
+    #[test]
+    fn legacy_pending_boolean_is_not_a_bit_two_write() {
+        let mut mmio = color_boot();
+        mmio.key0_dmg_mode = true;
+        mmio.write(REG_BOOT_OFF, 0x11);
+        assert!(mmio.boot_mode_latched());
+        assert!(mmio.is_cgb_features_enabled());
     }
 }
 
