@@ -1387,6 +1387,7 @@ impl Ppu {
                 self.win.win_wx_penalty_resolved = true;
             }
         }
+        let cgb_obj_tail = mmio.is_cgb_features_enabled() && !self.objs.sprites_on_line.is_empty();
         // ATOMIC mode-3 END: mode 3 ends at the exact closed-form mode-0 time
         // (master cc), and EVERYTHING (eager FF41 mode register, mode-0
         // STAT check, VRAM/OAM/cgbp unblock, m0 IRQ) is driven off this one
@@ -1409,13 +1410,14 @@ impl Ppu {
                 while self.x < 160 && self.draw_fifo_pixel(mmio) {}
                 // On window-start lines the window fetch restart can leave
                 // the FIFO momentarily empty at mode-0 time (the last 1-2 window
-                // pixels are still being fetched). The timing has already
+                // pixels are still being fetched). CGB lines with sprites can
+                // lag the same way after sprite stalls. The timing has already
                 // been reported above; keep the renderer alive (image-only)
-                // until x==160 so the final window pixel is drawn, then enter
+                // until x==160 so the final pixel is drawn, then enter
                 // HBlank via the x==160 fallback below. For all other lines
                 // the flush completed the line, so end mode 3 now.
-                if !((self.win.window_started_this_line || self.win.win_weoff_deferred_tail)
-                    && self.x < 160)
+                if self.x >= 160
+                    || !(self.win.window_started_this_line || self.win.win_weoff_deferred_tail || cgb_obj_tail)
                 {
                     // DMG wx==166 pixel output-at-xpos166 (mode-3 end). See
                     // apply_dmg_wxa6_lineend_windraw.
@@ -1915,16 +1917,16 @@ impl Ppu {
             // (a) no closed-form mode-0 time exists (first line after enable /
             // mid-M3 invalidation): report mode 0 here and end mode 3.
             // (b) the mode-0 time timing report ALREADY fired above, but the
-            // window fetch restart left the FIFO short, so the renderer
-            // was kept alive to draw the final window pixel; now that
+            // window fetch restart or CGB sprite stalls left the FIFO short, so
+            // the renderer was kept alive to draw the final pixels; now that
             // x==160 we end mode 3 WITHOUT re-reporting (the FF41 mode-0
             // poke / STAT IRQ already fired at the exact mode-0 time).
             // When mode-0 time is known and the FIFO was complete, the transition
             // is driven off master_cc above and the renderer never reaches
             // this x==160 fallback before that boundary, so we must NOT end
             // mode 3 early here on ordinary (non-window) lines.
-            let window_deferred = (self.win.window_started_this_line
-                || self.win.win_weoff_deferred_tail)
+            let tail_deferred = (self.win.window_started_this_line
+                || self.win.win_weoff_deferred_tail || cgb_obj_tail)
                 && self.m0.mode0_reported_this_line;
             if self.m0.m0_time_master.is_none() {
                 self.apply_dmg_wxa6_lineend_windraw(mmio, mmio.is_cgb_features_enabled());
@@ -1937,7 +1939,7 @@ impl Ppu {
                     self.m0.mode0_reported_this_line = true;
                     Self::set_lcd_status_mode(mmio, 0);
                 }
-            } else if window_deferred {
+            } else if tail_deferred {
                 self.apply_dmg_wxa6_lineend_windraw(mmio, mmio.is_cgb_features_enabled());
                 self.resolve_bgp_spikes(mmio);
                 // Leaving mode 3: drop any leftover preamble fast budget so the
